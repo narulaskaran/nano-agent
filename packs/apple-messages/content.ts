@@ -31,3 +31,18 @@ export function memoryBody(message: Message): string | undefined {
 	if (!text || isNanoPost(message) || privatePattern(text) || message.attachments.some((item) => item?.mime_type?.startsWith("audio/"))) return;
 	return text.slice(0, 1000);
 }
+
+/**
+ * Nano's own iMessage handles (NANO_APPLE_MESSAGES_SELF, comma-separated). The owner's direct chat with one of them is
+ * Nano's main conversation, already handled there, so the watcher never treats it as a side chat or a capture source.
+ */
+export function selfHandles(setting = process.env.NANO_APPLE_MESSAGES_SELF): Set<string> {
+	return new Set((setting ?? "").split(",").map((handle) => handle.trim().toLowerCase()).filter(Boolean));
+}
+
+/** A direct chat (`<service>;-;<handle>`) with one of Nano's own handles. */
+export function isSelfChat(chat: string | undefined, handles = selfHandles()): boolean {
+	if (!chat || !handles.size) return false;
+	const at = chat.indexOf(";-;");
+	return at >= 0 && handles.has(chat.slice(at + 3).trim().toLowerCase());
+}

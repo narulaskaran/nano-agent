@@ -4,11 +4,12 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { confident, type DecisionRequest } from "../../src/decide.ts";
 import type { PackServiceContext } from "../../src/packs.ts";
 import { completion, connect, type Cursor, type Message } from "./client.ts";
-import { isNanoPost, looksLikeCode, memoryBody, MENTION } from "./content.ts";
+import { isNanoPost, isSelfChat, looksLikeCode, memoryBody, MENTION, selfHandles } from "./content.ts";
+import { collectForKb, kbEnabled, runKbLoop } from "./kb.ts";
 import { ChatDenylist } from "./denylist.ts";
 import { scanMemoryQueue } from "./memory.ts";
 import { runReplies } from "./delivery.ts";
-import { chatState, controlChat, openInbox, queueMemory, REPLY_MAX_AGE, seedChats, transaction } from "./state.ts";
+import { chatState, controlChat, openInbox, purgeSelfChats, queueMemory, REPLY_MAX_AGE, seedChats, transaction } from "./state.ts";
 
 export { chatContext, chatTool, REPLY_SYSTEM } from "./reply.ts";
 
@@ -62,7 +63,7 @@ const RESUME = /^nano[ ,:!—-]+resume replies(?: in this chat)?[.! ]*$/iu;
 function receiveSideMessage(db: DatabaseSync, message: Message, denied: ChatDenylist, insert: StatementSync): void {
 	const chat = message.chat_guid;
 	const text = message.text?.trim();
-	if (!chat || !text || denied.has(chat) || isNanoPost(message) || looksLikeCode(text) ||
+	if (!chat || !text || denied.has(chat) || isSelfChat(chat) || isNanoPost(message) || looksLikeCode(text) ||
 		message.attachments.some((item) => item?.mime_type?.startsWith("audio/"))) return;
 	const now = Date.now();
 	const sent = Date.parse(message.created_at ?? "");
@@ -88,7 +89,7 @@ function receiveSideMessage(db: DatabaseSync, message: Message, denied: ChatDeny
 	insert.run(message.id, chat, text.slice(start, start + 4000), Number(message.is_from_me), at, now);
 }
 
-async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDenylist, replies: boolean) {
+async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDenylist, replies: boolean, kb: boolean) {
 	const { signal } = ctx;
 	const legacyExcluded = excludedChats(denied);
 	let disconnectedAt = Date.now();
@@ -127,6 +128,7 @@ async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDe
 				if (frame.kind !== "message" || !state || !Number.isSafeInteger(message?.id) || message.id < 1 || typeof message.is_from_me !== "boolean" || !Array.isArray(message.attachments)) throw new Error("Invalid Messages stream event");
 				if (message.id <= state.cursor) continue;
 				transaction(db, () => {
+					if (kb && message.chat_guid && !denied.has(message.chat_guid)) collectForKb(db, message);
 					if (replies) {
 						receiveSideMessage(db, message, denied, insert);
 					} else {
@@ -202,16 +204,21 @@ export default async function appleMessages(ctx: PackServiceContext): Promise<vo
 	const signal = AbortSignal.any([ctx.signal, controller.signal]);
 	ctx = { ...ctx, signal };
 	const replies = process.env.NANO_APPLE_MESSAGES_REPLY === "on";
+	const kb = kbEnabled(ctx.config);
 	using denied = new ChatDenylist(ctx.config.dataDir);
 	using db = openInbox(ctx.config.dataDir);
 	const excluded = (chat: string) => denied.has(chat);
 	const legacyExcluded = excludedChats(denied);
 	if (replies) seedChats(db);
+	const self = selfHandles();
+	const purged = purgeSelfChats(db, (chat) => isSelfChat(chat, self));
+	if (purged) console.info(`nano: Apple Messages dropped side-chat state for ${purged} chat(s) with Nano itself`);
 	const running = [
-		receive(db, ctx, denied, replies),
+		receive(db, ctx, denied, replies, kb),
 		notifyLegacy(db, ctx, replies ? excluded : (chat) => legacyExcluded.has(chat)),
 	];
 	if (replies) running.push(runReplies(db, ctx, excluded), scanMemoryQueue(db, ctx, excluded));
+	if (kb) running.push(runKbLoop(db, ctx, excluded));
 	try {
 		await Promise.all(running);
 	} finally {

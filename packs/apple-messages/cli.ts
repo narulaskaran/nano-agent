@@ -33,6 +33,8 @@ const usage = `Usage:
   nano-messages memory-backfill CHAT_ID [limit]
   nano-messages memory-correct NOTE_ID "replacement"
   nano-messages memory-forget NOTE_ID
+  nano-messages kb [runs]                     # recent cross-chat KB capture batches and what each stretch became
+  nano-messages kb-run                        # run a capture batch now instead of at the next scheduled time
 `;
 
 async function main() {
@@ -77,6 +79,12 @@ async function main() {
 		case "memory":
 			if (second !== undefined) throw new Error(usage);
 			return printMemory(first);
+		case "kb":
+			if (second !== undefined) throw new Error(usage);
+			return printKb(integer(first ?? "3", 1));
+		case "kb-run":
+			if (first !== undefined) throw new Error(usage);
+			return requestKbRun();
 		case "memory-backfill":
 			return backfillMemory(integer(first, 1), integer(second ?? "100", 1));
 		case "memory-correct":
@@ -160,6 +168,28 @@ async function changeChat(action: ChatControl, id: number) {
 	using db = openInbox(loadConfig().dataDir);
 	if (!transaction(db, () => controlChat(db, chat.guid, action))) throw new Error("Chat is not on the side-chat allowlist");
 	console.log(JSON.stringify({ status: action, id, name: chat.name || undefined }));
+}
+
+/** Batches, counts and per-stretch outcomes with gists. No message text: what was filed is in <data>/capture/capture.jsonl. */
+function printKb(limit: number) {
+	using db = openInbox(loadConfig().dataDir);
+	const runs = (db.prepare("SELECT id, started_at, finished_at, summary FROM kb_runs ORDER BY id DESC LIMIT ?").all(limit) as Record<string, unknown>[])
+		.map((run) => ({
+			id: run.id, started: new Date(Number(run.started_at)).toISOString(),
+			finished: run.finished_at ? new Date(Number(run.finished_at)).toISOString() : null,
+			summary: run.summary ? JSON.parse(String(run.summary)) : null,
+			stretches: (db.prepare("SELECT key, chat_name, is_group, first_at, outcome, detail, pending, json_array_length(body) AS messages FROM kb_stretches WHERE run = ? ORDER BY first_at").all(Number(run.id)) as Record<string, unknown>[])
+				.map((row) => ({ ...row, first_at: new Date(Number(row.first_at)).toISOString(), detail: row.detail ? JSON.parse(String(row.detail)) : null })),
+		}));
+	const pending = db.prepare("SELECT id, gist, created_at, updated_at, (SELECT count(*) FROM kb_stretches WHERE pending = kb_pending.id) AS stretches FROM kb_pending WHERE state = 'open'").all();
+	const waiting = db.prepare("SELECT count(*) AS n FROM kb_inbox").get()?.n;
+	console.log(JSON.stringify({ waiting, pending, runs }, null, 1));
+}
+
+function requestKbRun() {
+	using db = openInbox(loadConfig().dataDir);
+	db.prepare("INSERT INTO kb_control (id, requested) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET requested = 1").run();
+	console.log(JSON.stringify({ status: "requested", note: "The watcher starts the batch within a minute." }));
 }
 
 function printMemory(query?: string) {
