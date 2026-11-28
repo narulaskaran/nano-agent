@@ -42,6 +42,8 @@ const MESSAGE_CHARS = 700;
 const STRETCH_CHARS = 8000;
 const JOB_CHARS = 24_000;
 const IMAGES_PER_JOB = 6;
+/** Images read before sorting, so Jev sees what a photo or screenshot shows. */
+const IMAGES_BEFORE_SORT = 12;
 const MATTER_FOLDERS = ["projects", "people"];
 const CLOSED_STATUS = /^status:\s*(archived|done|complete|completed|cancel+ed|closed|abandoned)\b/im;
 
@@ -319,6 +321,9 @@ export async function runKbBatch(db: DatabaseSync, ctx: PackServiceContext, deni
 		}
 	});
 
+	// Read images first: an image-only stretch is otherwise just "[image]" to Jev.
+	summary.images += await describeImages(db, closed, book, timeZone, ctx, IMAGES_BEFORE_SORT);
+
 	// 2. Jev sorts each stretch against projects, people and pending groups.
 	const pendingGroups = db.prepare("SELECT id, gist FROM kb_pending WHERE state = 'open' ORDER BY updated_at DESC").all() as { id: number; gist: string }[];
 	const options: MatterOption[] = [
@@ -499,14 +504,14 @@ function loadStretch(db: DatabaseSync, key: number): Stretch | undefined {
 	};
 }
 
-/** Describes the images in stretches headed for filing, once each, and saves the descriptions with the stretch. */
-async function describeImages(db: DatabaseSync, stretches: Stretch[], book: ContactBook, timeZone: string, ctx: PackServiceContext): Promise<number> {
+/** Describes images in the stretches, once each, up to the limit, and saves the descriptions with the stretch. */
+async function describeImages(db: DatabaseSync, stretches: Stretch[], book: ContactBook, timeZone: string, ctx: PackServiceContext, limit = IMAGES_PER_JOB): Promise<number> {
 	let described = 0;
 	for (const stretch of stretches) {
 		let changed = false;
 		for (const message of stretch.messages) {
 			for (const image of message.images ?? []) {
-				if (image.description || described >= IMAGES_PER_JOB) continue;
+				if (image.description || described >= limit) continue;
 				try {
 					const file = await fetchImage(message.id, image.index, AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]));
 					if (!file) continue;
