@@ -7,7 +7,7 @@ import { type Config, currentTimezone } from "../../src/config.ts";
 import type { DecisionRequest } from "../../src/decide.ts";
 import type { PackServiceContext } from "../../src/packs.ts";
 import { enqueueJob, openQueueDb } from "../../src/queue.ts";
-import { type ContactBook, fetchImage, handleKey, loadContacts, type Message } from "./client.ts";
+import { addContacts, type ContactBook, fetchImage, handleKey, loadContacts, type Message } from "./client.ts";
 import { isNanoPost, isSelfChat, looksLikeCode, speakerLabel } from "./content.ts";
 import { transaction } from "./state.ts";
 
@@ -308,21 +308,16 @@ export async function runKbBatch(db: DatabaseSync, ctx: PackServiceContext, deni
 	});
 	summary.stretches = closed.length;
 
-	let book: ContactBook = new Map();
-	try {
-		book = await loadContacts(AbortSignal.any([signal, AbortSignal.timeout(30_000)]));
-		summary.names = book.size > 0;
-		const save = db.prepare("INSERT INTO side_people (actor, name) VALUES (?, ?) ON CONFLICT(actor) DO UPDATE SET name = excluded.name");
-		transaction(db, () => {
-			for (const stretch of closed) for (const message of stretch.messages) {
-				const key = message.sender ? handleKey(message.sender) : undefined;
-				const name = key && book.get(key);
-				if (name) save.run(message.sender, name);
-			}
-		});
-	} catch (error) {
-		summary.errors.push(`contacts: ${(error as Error).message.slice(0, 120)}`);
-	}
+	const book = await contactBook(ctx, summary.errors);
+	summary.names = book.size > 0;
+	const save = db.prepare("INSERT INTO side_people (actor, name) VALUES (?, ?) ON CONFLICT(actor) DO UPDATE SET name = excluded.name");
+	transaction(db, () => {
+		for (const stretch of closed) for (const message of stretch.messages) {
+			const key = message.sender ? handleKey(message.sender) : undefined;
+			const name = key && book.get(key);
+			if (name) save.run(message.sender, name);
+		}
+	});
 
 	// 2. Jev sorts each stretch against projects, people and pending groups.
 	const pendingGroups = db.prepare("SELECT id, gist FROM kb_pending WHERE state = 'open' ORDER BY updated_at DESC").all() as { id: number; gist: string }[];
@@ -470,6 +465,29 @@ export async function runKbBatch(db: DatabaseSync, ctx: PackServiceContext, deni
 		db.prepare("UPDATE kb_runs SET finished_at = ?, summary = ? WHERE id = ?").run(Date.now(), JSON.stringify(summary), run);
 	});
 	return summary;
+}
+
+/**
+ * Names for senders: Google Contacts when the google pack is loaded and its token can read contacts, then the Mac's
+ * Contacts for anyone else. Either source failing only costs names.
+ */
+async function contactBook(ctx: PackServiceContext, errors: string[]): Promise<ContactBook> {
+	const book: ContactBook = new Map();
+	const signal = () => AbortSignal.any([ctx.signal, AbortSignal.timeout(60_000)]);
+	if (ctx.config.packs.includes("google")) {
+		try {
+			const { loadGoogleContacts } = await import("../google/lib/contacts.ts");
+			addContacts(book, await loadGoogleContacts(signal()));
+		} catch (error) {
+			errors.push(`google contacts: ${(error as Error).message.slice(0, 120)}`);
+		}
+	}
+	try {
+		for (const [key, name] of await loadContacts(signal())) if (!book.has(key)) book.set(key, name);
+	} catch (error) {
+		errors.push(`contacts: ${(error as Error).message.slice(0, 120)}`);
+	}
+	return book;
 }
 
 function loadStretch(db: DatabaseSync, key: number): Stretch | undefined {

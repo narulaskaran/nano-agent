@@ -240,3 +240,14 @@ test("the filer sees chat items in their own format, and unchanged summaries are
 	assert.deepEqual(staleSummaries([{ path: "a.md", before: note("Old", "x"), after: note("New", "y") }]), []);
 	assert.deepEqual(staleSummaries([{ path: "b.md", before: null, after: note("New", "y") }]), []);
 });
+
+test("contact names combine sources by phone number or email, with the first source winning", async () => {
+	const { addContacts } = await import("../client.ts");
+	const book = new Map<string, string>();
+	addContacts(book, [{ name: "Jane Doe", handles: ["+1 555-123-4567", "USER@example.com"] }]);
+	addContacts(book, [{ name: "J. Doe", handles: ["(555) 123-4567"] }, { name: "John Smith", handles: ["+15557654321"] }, { name: "", handles: ["+15550000000"] }]);
+	assert.equal(book.get(handleKey("+15551234567")!), "Jane Doe");
+	assert.equal(book.get(handleKey("user@example.com")!), "Jane Doe");
+	assert.equal(book.get(handleKey("+15557654321")!), "John Smith");
+	assert.equal(book.has(handleKey("+15550000000")!), false);
+});

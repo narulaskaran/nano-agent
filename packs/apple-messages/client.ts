@@ -111,16 +111,21 @@ export function handleKey(handle: string): string | undefined {
 	return digits.length >= 7 ? digits.slice(-10) : undefined;
 }
 
-/** Names from the Mac's Contacts, keyed by handleKey. Empty when the bridge has no contacts support or no cards. */
-export async function loadContacts(signal: AbortSignal): Promise<ContactBook> {
-	const book: ContactBook = new Map();
-	const { contacts } = (await ask({ op: "contacts" }, signal)) as { contacts?: { name?: unknown; handles?: unknown }[] };
-	for (const person of Array.isArray(contacts) ? contacts : []) {
+/** Adds people to a contact book. An earlier source wins for a handle. */
+export function addContacts(book: ContactBook, contacts: unknown): void {
+	for (const person of (Array.isArray(contacts) ? contacts : []) as { name?: unknown; handles?: unknown }[]) {
 		if (typeof person?.name !== "string" || !person.name.trim() || !Array.isArray(person.handles)) continue;
 		for (const handle of person.handles) {
 			const key = typeof handle === "string" ? handleKey(handle) : undefined;
 			if (key && !book.has(key)) book.set(key, person.name.trim().slice(0, 120));
 		}
 	}
+}
+
+/** Names from the Mac's Contacts, keyed by handleKey. Empty when the bridge has no contacts support or no cards. */
+export async function loadContacts(signal: AbortSignal): Promise<ContactBook> {
+	const book: ContactBook = new Map();
+	const { contacts } = (await ask({ op: "contacts" }, signal)) as { contacts?: unknown };
+	addContacts(book, contacts);
 	return book;
 }

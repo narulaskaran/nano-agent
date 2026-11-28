@@ -10,7 +10,7 @@ const SCOPE = "https://www.googleapis.com/auth/";
 export const FULL_SCOPES = [`${SCOPE}gmail.modify`, `${SCOPE}calendar.events`, `${SCOPE}calendar.readonly`];
 export const READ_ONLY_SCOPES = [`${SCOPE}gmail.readonly`, `${SCOPE}calendar.readonly`];
 
-export type Capability = "gmail.read" | "gmail.modify" | "gmail.compose" | "gmail.send" | "calendar.read" | "calendar.write";
+export type Capability = "gmail.read" | "gmail.modify" | "gmail.compose" | "gmail.send" | "calendar.read" | "calendar.write" | "contacts.read";
 
 /** Scopes (without the URL prefix) that grant each capability. */
 const GRANTS: Record<Capability, string[]> = {
@@ -20,6 +20,7 @@ const GRANTS: Record<Capability, string[]> = {
 	"gmail.send": ["gmail.send", "gmail.compose", "gmail.modify", "https://mail.google.com/"],
 	"calendar.read": ["calendar.readonly", "calendar", "calendar.events", "calendar.events.readonly"],
 	"calendar.write": ["calendar", "calendar.events"],
+	"contacts.read": ["contacts.readonly", "contacts"],
 };
 
 const DEFAULT_TOKEN_URI = "https://oauth2.googleapis.com/token";
@@ -103,7 +104,7 @@ function scopeList(value: string[] | string | undefined): string[] | undefined {
 }
 
 export function hasCapability(granted: string[] | undefined, capability: Capability): boolean {
-	if (!granted) return true; // unknown: let Google decide
+	if (!granted) return capability !== "contacts.read"; // unknown: let Google decide, except for an optional extra
 	return GRANTS[capability].some((s) => granted.includes(s.startsWith("https://") ? s : `${SCOPE}${s}`));
 }
 
