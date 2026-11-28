@@ -14,7 +14,10 @@ export interface Message {
 	is_from_me: boolean;
 	created_at?: string;
 	text?: string;
-	attachments: ({ mime_type?: string } | null)[];
+	chat_name?: string;
+	is_group?: boolean;
+	participants?: string[];
+	attachments: ({ mime_type?: string; transfer_name?: string; missing?: boolean; is_sticker?: boolean; total_bytes?: number } | null)[];
 }
 
 export function connect(request: { op: string; [key: string]: unknown }, signal: AbortSignal): ChildProcessWithoutNullStreams {
@@ -71,4 +74,53 @@ export async function sendReply(chatGuid: string, text: string, signal: AbortSig
 	child.stdout.resume();
 	const error = await done;
 	if (error) throw error;
+}
+
+/** One image attachment as a JPEG, converted on the Mac. Undefined when the bridge or Messages cannot provide it. */
+export async function fetchImage(id: number, index: number, signal: AbortSignal, maxBytes = 8 * 1024 * 1024): Promise<{ data: Buffer; mimeType: string } | undefined> {
+	const child = connect({ op: "image", id, index }, signal);
+	const done = completion(child);
+	const chunks: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+		size += chunk.length;
+		if (size > maxBytes + 4096) {
+			child.kill();
+			break;
+		}
+		chunks.push(chunk);
+	}
+	const error = await done;
+	if (error || size > maxBytes + 4096) return undefined;
+	const all = Buffer.concat(chunks);
+	const end = all.indexOf(10);
+	if (end < 0) return undefined;
+	const header = JSON.parse(all.subarray(0, end).toString()) as { mime_type?: unknown; size?: unknown };
+	const data = all.subarray(end + 1);
+	if (typeof header.mime_type !== "string" || !header.mime_type.startsWith("image/") || header.size !== data.length || !data.length) return undefined;
+	return { data, mimeType: header.mime_type };
+}
+
+export type ContactBook = Map<string, string>;
+
+/** The key a phone number or email is looked up by: the last ten digits of a number, or a lowercased email. */
+export function handleKey(handle: string): string | undefined {
+	const value = handle.trim().toLowerCase();
+	if (value.includes("@")) return value;
+	const digits = value.replace(/\D/g, "");
+	return digits.length >= 7 ? digits.slice(-10) : undefined;
+}
+
+/** Names from the Mac's Contacts, keyed by handleKey. Empty when the bridge has no contacts support or no cards. */
+export async function loadContacts(signal: AbortSignal): Promise<ContactBook> {
+	const book: ContactBook = new Map();
+	const { contacts } = (await ask({ op: "contacts" }, signal)) as { contacts?: { name?: unknown; handles?: unknown }[] };
+	for (const person of Array.isArray(contacts) ? contacts : []) {
+		if (typeof person?.name !== "string" || !person.name.trim() || !Array.isArray(person.handles)) continue;
+		for (const handle of person.handles) {
+			const key = typeof handle === "string" ? handleKey(handle) : undefined;
+			if (key && !book.has(key)) book.set(key, person.name.trim().slice(0, 120));
+		}
+	}
+	return book;
 }

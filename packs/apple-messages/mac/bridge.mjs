@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { connect } from "node:net";
-import { realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
@@ -12,6 +12,8 @@ const messagesDir = join(homedir(), "Library", "Messages");
 const database = join(messagesDir, "chat.db");
 const imsg = process.argv[2];
 const maxAttachment = 250 * 1024 * 1024;
+const maxImage = 40 * 1024 * 1024;
+const addressBook = join(homedir(), "Library", "Application Support", "AddressBook");
 const sendSocket = join(homedir(), ".local", "share", "nano-messages", "send.sock");
 
 function integer(value, min, max = Number.MAX_SAFE_INTEGER) {
@@ -168,6 +170,73 @@ async function attachment(id, index) {
 	if (info.size) await pipeline(createReadStream(path, { start: 0, end: info.size - 1 }), process.stdout);
 }
 
+/** Names for phone numbers and emails from the Mac's Contacts databases. Read-only; nothing else from a card is returned. */
+async function contacts() {
+	const files = [join(addressBook, "AddressBook-v22.abcddb")];
+	try {
+		for (const source of await readdir(join(addressBook, "Sources"))) files.push(join(addressBook, "Sources", source, "AddressBook-v22.abcddb"));
+	} catch {}
+	const people = new Map();
+	for (const file of files) {
+		let db;
+		try {
+			db = new DatabaseSync(file, { readOnly: true });
+		} catch {
+			continue;
+		}
+		try {
+			const name = (row) => [row.ZFIRSTNAME, row.ZLASTNAME].filter(Boolean).join(" ").trim() || String(row.ZNICKNAME || row.ZORGANIZATION || "").trim();
+			const records = new Map();
+			for (const row of db.prepare("SELECT Z_PK, ZFIRSTNAME, ZLASTNAME, ZNICKNAME, ZORGANIZATION FROM ZABCDRECORD").all()) {
+				const label = name(row);
+				if (label) records.set(row.Z_PK, label.slice(0, 120));
+			}
+			const add = (owner, handle) => {
+				const label = records.get(owner);
+				if (!label || !handle) return;
+				const key = `${file}:${owner}`;
+				const person = people.get(key) ?? { name: label, handles: [] };
+				person.handles.push(String(handle).slice(0, 200));
+				people.set(key, person);
+			};
+			for (const row of db.prepare("SELECT ZOWNER, ZFULLNUMBER FROM ZABCDPHONENUMBER").all()) add(row.ZOWNER, row.ZFULLNUMBER);
+			for (const row of db.prepare("SELECT ZOWNER, ZADDRESS FROM ZABCDEMAILADDRESS").all()) add(row.ZOWNER, row.ZADDRESS);
+		} catch {
+			// A source with another schema has nothing usable.
+		} finally {
+			db.close();
+		}
+	}
+	return send({ contacts: [...people.values()] });
+}
+
+/** An image attachment converted to a JPEG at most 1600 px on its longest side, so HEIC photos and large screenshots are usable. */
+async function image(id, index) {
+	const message = await readMessage(id);
+	const item = message.attachments[integer(index, 0)];
+	if (!item?.original_path || item.missing) throw new Error("Attachment is not downloaded in Messages");
+	if (!String(item.mime_type || "").startsWith("image/")) throw new Error("Attachment is not an image");
+	const root = await realpath(join(messagesDir, "Attachments"));
+	const path = await realpath(item.original_path);
+	const fromRoot = relative(root, path);
+	if (!fromRoot || fromRoot === ".." || fromRoot.startsWith("../") || isAbsolute(fromRoot)) throw new Error("Attachment is outside the Messages library");
+	if ((await stat(path)).size > maxImage) throw new Error("Image is too large");
+	const dir = await mkdtemp(join(tmpdir(), "nano-image-"));
+	try {
+		const out = join(dir, "image.jpg");
+		await new Promise((resolve, reject) => {
+			const child = spawn("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "80", "-Z", "1600", path, "--out", out], { stdio: "ignore" });
+			child.once("error", reject);
+			child.once("close", (code) => code === 0 ? resolve() : reject(new Error("Image conversion failed")));
+		});
+		const info = await stat(out);
+		await send({ name: "image.jpg", mime_type: "image/jpeg", size: info.size });
+		if (info.size) await pipeline(createReadStream(out), process.stdout);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
 async function main() {
 	if (!imsg || !isAbsolute(imsg)) throw new Error("Configure the absolute imsg path");
 	const input = await readRequest();
@@ -185,6 +254,8 @@ async function main() {
 		}
 		case "read": return send(publicMessage(await readMessage(input.id)));
 		case "attachment": return attachment(input.id, input.index);
+		case "image": return image(input.id, input.index);
+		case "contacts": return contacts();
 		case "send": return reply(input);
 		case "chat": return send({ chat: chatRow(input) });
 		default: throw new Error("Unknown Messages request");

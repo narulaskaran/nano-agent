@@ -67,7 +67,8 @@ async function main(): Promise<void> {
 		const main = getMainModel(config, modelRuntime);
 		const composer = (options?.role === "background" ? getBackgroundModel(config, modelRuntime) : undefined) ?? main;
 		if (!composer) throw new Error("The main model is unavailable");
-		if (options?.tools?.length) return composeWith((context, abort) => modelRuntime.completeSimple(composer, context, { signal: abort }), system, user, signal, options);
+		if (options?.images?.length && !composer.input.includes("image")) throw new Error(`${composer.id} takes no image input`);
+		if (options?.tools?.length || options?.images?.length) return composeWith((context, abort) => modelRuntime.completeSimple(composer, context, { signal: abort }), system, user, signal, options);
 		const reply = await completeText(modelRuntime, composer, system, [user], { signal });
 		if (reply.error) throw new Error(reply.error);
 		return reply.text;

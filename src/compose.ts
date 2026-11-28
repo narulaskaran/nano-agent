@@ -1,4 +1,4 @@
-import type { AssistantMessage, Context, Message, Tool, ToolCall } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context, ImageContent, Message, Tool, ToolCall } from "@earendil-works/pi-ai";
 
 /**
  * A tool a pack lends to one `compose` call. The pack owns what it does; this module only runs it. The caller's list is the
@@ -26,6 +26,8 @@ export interface ComposeOptions {
 	untrusted?: string;
 	/** Which model writes: the main model (default) or the owner's background model, falling back to main. */
 	role?: "main" | "background";
+	/** Images sent with the user text. The call fails when the chosen model takes no image input. */
+	images?: ImageContent[];
 }
 
 /** A lent tool failed or timed out. The draft is abandoned rather than written without what it needed. */
@@ -50,7 +52,8 @@ export async function composeWith(complete: Complete, system: string, user: stri
 	const maxRounds = options.maxRounds ?? 3;
 	let callsLeft = options.maxCalls ?? 4;
 	const maxChars = options.maxResultChars ?? 8000;
-	const messages: Message[] = [{ role: "user", content: user, timestamp: Date.now() }];
+	const content = options.images?.length ? [{ type: "text" as const, text: user }, ...options.images] : user;
+	const messages: Message[] = [{ role: "user", content, timestamp: Date.now() }];
 	for (let round = 0; ; round++) {
 		const reply = await complete({ systemPrompt: system, messages, ...(declared.length ? { tools: declared } : {}) }, signal);
 		if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage ?? "model error");

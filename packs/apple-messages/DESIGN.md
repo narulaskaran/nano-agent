@@ -12,6 +12,16 @@ Scope agreed. The [pack README](README.md) describes the current implementation.
 - Automatic capture starts when the chat is enabled. Older messages remain available as context. Backfill saved memory only on the owner's request.
 - The owner can ask main Nano privately to correct or forget a saved detail. Apply the change to the source chat's memory and any private summary derived from it.
 
+## Knowledge-base capture across chats
+
+- Separate from replies: capture covers every chat that is not denied, with no mention or opt-in. It is silent and starts without backfill.
+- Batches run on a fixed schedule (every 4 hours) so cost is predictable. Jev does the cheap sorting and matching; an LLM reviews only what Jev could not match.
+- Jev matches stretches to open project and people notes and to pending groups. People match only when the conversation is about that person's life.
+- Unmatched stretches are reviewed together with groups held from earlier runs, so a plan that builds slowly across chats becomes a note once it is real.
+- Names come from Contacts. Nano's own conversation with the owner and its own posts never become facts.
+- Images in stretches headed for filing are described by a vision model; tables and schedules are transcribed.
+- The background filer edits the matter's note and keeps its summary current; it may create project and people notes.
+
 ## Tools and content
 
 - Side Nano can read its chat history, read and write its chat memory, and search or fetch public pages. Public web requests can use public terms and URLs. Keep chat excerpts, contact details, and credentials out of those requests.

@@ -48,6 +48,26 @@ export function openInbox(dataDir: string): DatabaseSync {
 		);
 		CREATE INDEX IF NOT EXISTS side_memory_chat ON side_memory (chat, sent_at);
 		CREATE TABLE IF NOT EXISTS side_people (actor TEXT PRIMARY KEY, name TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS kb_inbox (
+			id INTEGER PRIMARY KEY, chat TEXT NOT NULL COLLATE NOCASE, chat_name TEXT, is_group INTEGER NOT NULL DEFAULT 0,
+			participants TEXT, sender TEXT NOT NULL, owner INTEGER NOT NULL, sent_at INTEGER NOT NULL, text TEXT NOT NULL, images TEXT
+		);
+		CREATE INDEX IF NOT EXISTS kb_inbox_chat ON kb_inbox (chat, sent_at);
+		CREATE TABLE IF NOT EXISTS kb_stretches (
+			key INTEGER PRIMARY KEY, chat TEXT NOT NULL COLLATE NOCASE, chat_name TEXT, is_group INTEGER NOT NULL,
+			participants TEXT, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, body TEXT NOT NULL,
+			run INTEGER, outcome TEXT, detail TEXT, pending INTEGER, created_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS kb_stretches_run ON kb_stretches (run);
+		CREATE INDEX IF NOT EXISTS kb_stretches_pending ON kb_stretches (pending);
+		CREATE TABLE IF NOT EXISTS kb_pending (
+			id INTEGER PRIMARY KEY, gist TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open',
+			created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS kb_runs (
+			id INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, finished_at INTEGER, summary TEXT
+		);
+		CREATE TABLE IF NOT EXISTS kb_control (id INTEGER PRIMARY KEY CHECK (id = 1), requested INTEGER NOT NULL DEFAULT 0);
 	`);
 	return db;
 }
@@ -123,4 +143,20 @@ export function privateNotes(db: DatabaseSync, query = ""): (MemoryNote & { name
 	return db.prepare(`SELECT m.*, p.name FROM side_memory m LEFT JOIN side_people p ON m.actor = p.actor
 		WHERE fact IS NOT NULL AND (instr(lower(fact), lower(?)) OR instr(m.actor, lower(?)) OR instr(lower(p.name), lower(?)))
 		ORDER BY m.actor, sent_at DESC, key DESC LIMIT 100`).all(query, query, query) as (MemoryNote & { name: string | null })[];
+}
+
+/** Removes everything the watcher kept from Nano's own conversation with the owner, which is never a side chat. */
+export function purgeSelfChats(db: DatabaseSync, isSelf: (chat: string) => boolean): number {
+	return transaction(db, () => {
+		const chats = new Set<string>();
+		for (const table of ["side_chats", "side_memory", "side_memory_pending", "side_replies", "kb_inbox"]) {
+			for (const row of db.prepare(`SELECT DISTINCT chat FROM ${table}`).all()) if (isSelf(String(row.chat))) chats.add(String(row.chat));
+		}
+		for (const chat of chats) {
+			for (const table of ["side_chats", "side_memory", "side_memory_pending", "side_replies", "kb_inbox", "kb_stretches"]) {
+				db.prepare(`DELETE FROM ${table} WHERE chat = ?`).run(chat);
+			}
+		}
+		return chats.size;
+	});
 }
