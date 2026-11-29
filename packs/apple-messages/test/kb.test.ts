@@ -12,7 +12,7 @@ import appleMessagesCapture from "../capture.ts";
 import type { Message } from "../client.ts";
 import { handleKey } from "../client.ts";
 import { isSelfChat } from "../content.ts";
-import { collectForKb, cutStretches, kbMatters, renderStretch, runKbBatch, sortStretch, STRETCH_GAP } from "../kb.ts";
+import { collectForKb, cutStretches, earlierContext, kbMatters, renderStretch, runKbBatch, sortStretch, STRETCH_GAP } from "../kb.ts";
 import { openInbox, purgeSelfChats, queueMemory } from "../state.ts";
 
 const MIN = 60_000;
@@ -250,4 +250,21 @@ test("contact names combine sources by phone number or email, with the first sou
 	assert.equal(book.get(handleKey("user@example.com")!), "Jane Doe");
 	assert.equal(book.get(handleKey("+15557654321")!), "John Smith");
 	assert.equal(book.has(handleKey("+15550000000")!), false);
+});
+
+test("a stretch carries the last messages of the same chat's earlier stretches as context", (t) => {
+	const { dir } = setup(t);
+	using db = openInbox(dir);
+	const at = Date.UTC(2026, 10, 28, 18);
+	const insert = db.prepare("INSERT INTO kb_stretches (key, chat, is_group, participants, first_at, last_at, body, created_at) VALUES (?, ?, 0, '[]', ?, ?, ?, ?)");
+	const body = (id: number, text: string, owner: boolean, when: number) => JSON.stringify([{ id, sender: owner ? "" : "+15551234567", owner, at: when, text }]);
+	insert.run(1, "iMessage;-;a", at, at, body(1, "quick reminder about the speech!", false, at), at);
+	insert.run(2, "iMessage;-;b", at, at, body(2, "other chat", false, at), at);
+	insert.run(3, "iMessage;-;a", at - 9 * 24 * HOUR, at - 9 * 24 * HOUR, body(3, "too old", false, at - 9 * 24 * HOUR), at);
+	const later = at + 10 * HOUR;
+	const stretch = { key: 4, chat: "iMessage;-;a", chat_name: null, is_group: false, participants: [], messages: [{ id: 4, sender: "", owner: true, at: later, text: "on it this week" }] };
+	const context = earlierContext(db, stretch, new Map(), "UTC");
+	assert.match(context, /^Earlier in this chat \(context only, already processed\):\n.*quick reminder about the speech!\n\nNew messages:\n$/s);
+	assert.doesNotMatch(context, /other chat|too old/);
+	assert.equal(earlierContext(db, { ...stretch, chat: "iMessage;-;c" }, new Map(), "UTC"), "");
 });
