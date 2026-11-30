@@ -38,7 +38,9 @@ if (action === "import") {
 	if (process.stdin.isTTY) fail("pipe the login file in on stdin");
 	let login;
 	try {
-		login = parseCodexLogin(readFileSync(0, "utf8"));
+		const chunks = [];
+		for await (const chunk of process.stdin) chunks.push(chunk);
+		login = parseCodexLogin(Buffer.concat(chunks).toString("utf8"));
 	} catch (error) {
 		fail(error.message);
 	}
