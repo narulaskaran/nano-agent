@@ -9,7 +9,10 @@ import { DEFAULT_VAULT_DIR } from "./paths.mjs";
 
 const HELP = `vault-codex: ChatGPT (Codex) subscription logins, run as the vault user
 
-  import <connection> < auth.json        save a login (Codex CLI ~/.codex/auth.json); creates the connection
+  import <connection> [--no-renew] < auth.json
+                                         save a login (Codex CLI ~/.codex/auth.json); creates the connection.
+                                         --no-renew: the login stays shared with the Codex CLI, which keeps
+                                         renewing it; import it again after each renewal
   assign <connection> <main|background> <model>
   unassign <connection> <main|background>`;
 
@@ -44,7 +47,7 @@ if (action === "import") {
 	} catch (error) {
 		fail(error.message);
 	}
-	op = { action, provider, login };
+	op = { action, provider, login, ...(rest.includes("--no-renew") ? { renew: false } : {}) };
 } else if (action === "assign") op = { action, provider, role: rest[0], model: rest[1] };
 else if (action === "unassign") op = { action, provider, role: rest[0] };
 else fail(`unknown command ${action}\n${HELP}`);

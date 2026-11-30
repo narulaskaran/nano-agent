@@ -52,7 +52,7 @@ docker compose exec -T -u nano-vault nano vault-codex assign codex background gp
 docker compose exec -T -u nano-vault nano vault-codex unassign codex background
 ```
 
-`import` creates the connection if needed; `assign` and `unassign` set the main or background job (the portal works too). The daemon renews the login before it expires and stores the new tokens. Refresh tokens rotate, so after a renewal the copy in `~/.codex/auth.json` may stop working; give the vault its own login if you also use the Codex CLI. Nano never receives the tokens: it sends the request body to the daemon, which adds the login and the ChatGPT account. Usage limits arrive as HTTP 429 errors; no fallback is used unless you assign one.
+`import` creates the connection if needed; `assign` and `unassign` set the main or background job (the portal works too). The daemon renews the login before it expires and stores the new tokens. Refresh tokens rotate, so a renewal by the vault signs out the Codex CLI copy. To share the CLI's login instead, import it with `--no-renew` and import it again whenever the CLI renews it (for example from cron when the file changes); the vault then never renews it. Nano never receives the tokens: it sends the request body to the daemon, which adds the login and the ChatGPT account. Usage limits arrive as HTTP 429 errors; no fallback is used unless you assign one.
 
 Guarantees:
 

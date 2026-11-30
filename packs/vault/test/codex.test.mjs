@@ -166,3 +166,20 @@ test("Pi's Codex client works through the vault socket with Nano's placeholder t
 	assert.equal(result.stopReason, "stop");
 	assert.equal(result.content.find((b) => b.type === "text")?.text, "hi");
 });
+
+test("a login shared with the Codex CLI is used until it expires and never renewed here", async () => {
+	const imported = (exp) =>
+		applyCodexOp(
+			applyCodexOp(emptyStore(), { action: "import", provider: "shared", renew: false, login: parseCodexLogin(codexCli(access("acct-1", exp), "shared-refresh-3")) }),
+			{ action: "assign", provider: "shared", role: "background", model: "gpt-6-luna" },
+		);
+	const paths = [];
+	const request = async (p, path) => {
+		paths.push(path);
+		return { status: 200, contentType: "text/event-stream", body: Buffer.from("data: {}\n\n") };
+	};
+	await runRole(imported(Math.floor(Date.now() / 1000) + 3600), "background", { input: [] }, request);
+	assert.deepEqual(paths, ["/codex/responses"]);
+	await assert.rejects(runRole(imported(1), "background", { input: [] }, request), /renewed elsewhere/);
+	assert.deepEqual(paths, ["/codex/responses"]);
+});

@@ -92,7 +92,7 @@ export function applyCodexOp(data, op) {
 	const existing = providers.find((p) => p.id === id);
 	if (op.action === "import") {
 		if (existing && existing.format !== "codex") throw new Error(`${id} is not a ChatGPT connection.`);
-		const login = fromTokens(op.login?.access, op.login?.refresh, op.login?.expires);
+		const login = { ...fromTokens(op.login?.access, op.login?.refresh, op.login?.expires), ...(op.renew === false ? { renew: false } : {}) };
 		const provider = existing
 			? { ...existing, oauth: login }
 			: { id, name: "ChatGPT (Codex)", baseUrl: CODEX_BASE_URL, format: "codex", local: false, capabilities: ["chat"], key: "", authHeader: "Authorization", authPrefix: "Bearer ", oauth: login };
@@ -128,6 +128,8 @@ export async function currentLogin(provider, { request, save, now = Date.now }) 
 	const login = known && provider.oauth?.refresh && known.from === provider.oauth.refresh ? known.login : provider.oauth;
 	if (!login?.access) throw new Error("This ChatGPT connection is not signed in. Import a Codex login first.");
 	if (login.expires > now() + MARGIN_MS) return login;
+	// A login shared with the Codex CLI is renewed by the CLI only; renewing here would sign the CLI out.
+	if (login.renew === false) throw new Error("This ChatGPT login has expired and is renewed elsewhere. Import it again after the Codex CLI renews it.");
 	if (!renewing.has(provider.id)) {
 		const run = renew(login, request)
 			.then((next) => {
