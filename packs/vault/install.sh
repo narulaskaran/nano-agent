@@ -33,3 +33,4 @@ fi
 install -d -o "$uid" -g "$gid" -m 0700 /vault
 chmod 755 "$(dirname "$0")/bin/"* "$(dirname "$0")/start-root.sh" "$(dirname "$0")/supervise.sh"
 ln -sfn "$(dirname "$0")/bin/vault" /usr/local/bin/vault
+ln -sfn "$(dirname "$0")/bin/vault-codex" /usr/local/bin/vault-codex

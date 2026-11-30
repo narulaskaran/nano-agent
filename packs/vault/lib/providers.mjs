@@ -1,5 +1,6 @@
 // Owner-managed connections and capability routes. Secrets never leave the daemon.
 import { collectSecrets } from "./secrets.mjs";
+import { CODEX_BASE_URL, codexHeaders, currentLogin } from "./codex.mjs";
 import { anthropicRequest, anthropicResponse, completionResponse } from "./provider-shapes.mjs";
 import http from "node:http";
 import https from "node:https";
@@ -21,6 +22,7 @@ export const DECIDE_MODEL = "typesafe/jev-1.14";
 export const FORMATS = {
 	openai: "OpenAI-compatible",
 	anthropic: "Anthropic Messages",
+	codex: "ChatGPT subscription (Codex)",
 	bark: "Bark (raw WAV)",
 	woof: "Woof (plain text)",
 };
@@ -32,6 +34,7 @@ export const CAPABILITIES = {
 };
 export const PRESETS = {
 	anthropic: { name: "Anthropic", baseUrl: "https://api.anthropic.com/v1", format: "anthropic", capabilities: ["chat"] },
+	codex: { name: "ChatGPT (Codex)", baseUrl: CODEX_BASE_URL, format: "codex", capabilities: ["chat"] },
 	deepseek: { name: "DeepSeek", baseUrl: "https://api.deepseek.com", format: "openai", capabilities: ["chat"] },
 	openrouter: { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", format: "openai", capabilities: ["chat", "stt", "tts", "decide"] },
 	custom: { name: "", baseUrl: "", format: "openai", capabilities: ["chat"] },
@@ -52,11 +55,13 @@ const OPENROUTER_ZDR = { zdr: true, data_collection: "deny" };
  */
 export const serves = (p, role) => Boolean(p) && (p.capabilities.includes(capability(role)) || (role === "decide" && isOpenRouter(p)));
 export function publicProvider(p) {
-	const { key, ...rest } = p;
-	return { ...rest, hasKey: Boolean(key) };
+	const { key, oauth, ...rest } = p;
+	return { ...rest, hasKey: Boolean(key || oauth?.access) };
 }
 export function providerSecrets(data) {
-	return collectSecrets((data.providers ?? []).map((p) => ({ kind: "api-key", key: p.key })));
+	return collectSecrets(
+		(data.providers ?? []).flatMap((p) => [p.key, p.oauth?.access, p.oauth?.refresh].filter(Boolean).map((key) => ({ kind: "api-key", key }))),
+	);
 }
 function normalizeBase(raw, local) {
 	let url;
@@ -89,6 +94,8 @@ export function saveProvider(data, form) {
 		throw new Error("Anthropic Messages supports chat; use another connection for speech.");
 	if ((format === "bark" && capabilities.some((c) => c !== "stt")) || (format === "woof" && capabilities.some((c) => c !== "tts")))
 		throw new Error("The API format does not support those capabilities.");
+	if (format === "codex" && (local || baseUrl !== CODEX_BASE_URL || capabilities.some((c) => c !== "chat")))
+		throw new Error(`A ChatGPT subscription connection uses ${CODEX_BASE_URL} for chat only.`);
 	const name =
 		String(form.name ?? "")
 			.trim()
@@ -98,7 +105,8 @@ export function saveProvider(data, form) {
 	if (supplied && /[\r\n]/.test(supplied)) throw new Error("API keys cannot contain line breaks.");
 	// Changing the destination must never carry an old key to a new server.
 	const sameDestination = previous?.baseUrl === baseUrl;
-	const key = form.removeKey === "yes" ? "" : supplied || (sameDestination ? previous?.key : "") || "";
+	// ChatGPT connections authenticate with their imported login, never an API key.
+	const key = format === "codex" || form.removeKey === "yes" ? "" : supplied || (sameDestination ? previous?.key : "") || "";
 	const authHeader = String(form.authHeader || (format === "anthropic" ? "x-api-key" : "Authorization")).trim();
 	if (!/^[A-Za-z0-9-]{1,64}$/.test(authHeader) || FORBIDDEN_HEADERS.has(authHeader.toLowerCase()))
 		throw new Error("Choose a valid authentication header.");
@@ -115,6 +123,8 @@ export function saveProvider(data, form) {
 		authHeader,
 		authPrefix,
 		...(sameDestination && previous?.catalog ? { catalog: previous.catalog } : {}),
+		// A ChatGPT login is imported with `vault-codex`, never typed here; keep it while the connection stays put.
+		...(format === "codex" && previous?.format === "codex" && sameDestination && previous.oauth ? { oauth: previous.oauth } : {}),
 	};
 	const next = { ...data, providers: [...(data.providers ?? []).filter((p) => p.id !== id), provider] };
 	validateRoutes(next);
@@ -195,14 +205,18 @@ export function publicSettings(data) {
 			local: p.local,
 			capabilities: p.capabilities,
 			catalogProvider:
-				p.format === "openai" ? ({ "api.deepseek.com": "deepseek", "openrouter.ai": "openrouter" }[new URL(p.baseUrl).hostname] ?? "") : "",
+				p.format === "codex"
+					? "openai-codex"
+					: p.format === "openai"
+						? ({ "api.deepseek.com": "deepseek", "openrouter.ai": "openrouter" }[new URL(p.baseUrl).hostname] ?? "")
+						: "",
 		})),
 		roles: data.roles ?? {},
 	};
 }
 
 // Resolve and pin DNS on each request; redirects and supplied headers are never forwarded.
-export async function providerRequest(provider, path, { method = "GET", body, contentType, signal } = {}) {
+export async function providerRequest(provider, path, { method = "GET", body, contentType, signal, headers: extra } = {}) {
 	const url = new URL(provider.baseUrl + path);
 	const addresses = await resolveHost(url.hostname);
 	if (!addresses.length) throw new Error("Provider host did not resolve.");
@@ -212,6 +226,7 @@ export async function providerRequest(provider, path, { method = "GET", body, co
 		...(contentType ? { "content-type": contentType } : {}),
 		...(provider.format === "anthropic" ? { "anthropic-version": "2023-06-01" } : {}),
 		...(provider.key ? { [provider.authHeader || "Authorization"]: `${provider.authPrefix ?? "Bearer "}${provider.key}` } : {}),
+		...extra,
 	};
 	return new Promise((resolve, reject) => {
 		const req = (url.protocol === "https:" ? https : http).request(
@@ -248,6 +263,10 @@ export async function providerRequest(provider, path, { method = "GET", body, co
 	});
 }
 export async function testProvider(provider, request = providerRequest) {
+	if (provider.format === "codex")
+		return provider.oauth?.access
+			? { message: "Signed in to ChatGPT. Assign a model such as gpt-6-luna.", models: [] }
+			: { message: "Not signed in. Import a Codex login with vault-codex (see the vault README).", models: [] };
 	const result = await request(
 		provider,
 		["openai", "anthropic"].includes(provider.format) ? "/models" : "/health",
@@ -289,7 +308,7 @@ export async function testProvider(provider, request = providerRequest) {
 	for (const cap of Object.keys(catalogs)) catalogs[cap] = catalogs[cap].filter((id) => !secrets.some((secret) => id.includes(secret)));
 	return { message: `Connected. ${models.length} models available.`, models, catalogs };
 }
-export async function runRole(data, role, payload, request = providerRequest, { signal } = {}) {
+export async function runRole(data, role, payload, request = providerRequest, { signal, saveLogin = () => {} } = {}) {
 	const send = (provider, path, options = {}) => request(provider, path, { ...options, signal });
 	const route = roleRoute(data, role);
 	if (!route) throw new Error(`No provider is configured for ${ROLES[role]}.`);
@@ -315,6 +334,15 @@ export async function runRole(data, role, payload, request = providerRequest, { 
 		}
 		if (capability(role) === "chat") {
 			const { api_key, apiKey, base_url, baseUrl, ...input } = payload;
+			if (provider.format === "codex") {
+				const login = await currentLogin(provider, { request, save: saveLogin });
+				return send(provider, "/codex/responses", {
+					method: "POST",
+					contentType: "application/json",
+					headers: codexHeaders(login),
+					body: JSON.stringify({ ...input, model: r.model }),
+				});
+			}
 			if (provider.format === "anthropic") {
 				const response = await send(provider, "/messages", {
 					method: "POST",

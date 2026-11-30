@@ -37,7 +37,7 @@ export function scrubProviderText(body, contentType, scrub) {
 }
 
 // Available only on the agent's Unix socket. No settings mutation endpoints.
-export async function handleProviderApi(req, res, { read, scrub }) {
+export async function handleProviderApi(req, res, { read, scrub, write }) {
 	if (req.url === "/providers/config" && req.method === "GET") {
 		req.resume();
 		res.writeHead(200, { "content-type": "application/json" });
@@ -65,7 +65,9 @@ export async function handleProviderApi(req, res, { read, scrub }) {
 		res.on("close", () => {
 			if (!res.writableFinished) controller.abort();
 		});
-		const result = await runRole(read(), match[1], payload, undefined, { signal: controller.signal });
+		const saveLogin = (id, oauth) =>
+			write?.((data) => ({ ...data, providers: (data.providers ?? []).map((p) => (p.id === id ? { ...p, oauth } : p)) }));
+		const result = await runRole(read(), match[1], payload, undefined, { signal: controller.signal, saveLogin });
 		const body = match[1] === "tts" ? result.body : Buffer.from(scrubProviderText(result.body.toString("utf8"), result.contentType, scrub));
 		res.writeHead(200, { "content-type": result.contentType, "cache-control": "no-store" });
 		res.end(body);

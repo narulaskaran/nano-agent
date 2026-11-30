@@ -1,6 +1,7 @@
 // The only transport for owner-configured providers. It cannot read their keys.
 import http from "node:http";
 import { existsSync } from "node:fs";
+import { zstdDecompressSync } from "node:zlib";
 
 // Keep in sync with VAULT_SOCKET in packs/vault/lib/paths.mjs.
 export const PROVIDER_SOCKET = "/run/nano-vault/vault.sock";
@@ -42,9 +43,16 @@ export function providerFetch(path: string, body?: string, signal?: AbortSignal,
 	});
 }
 
+/** The request body as JSON text. Pi's Codex client compresses its body with zstd; the vault needs plain JSON. */
+function jsonBody(init: RequestInit | undefined): string {
+	const body = init?.body;
+	if (typeof body === "string") return body;
+	if (body instanceof Uint8Array && new Headers(init?.headers).get("content-encoding") === "zstd")
+		return zstdDecompressSync(body).toString("utf8");
+	throw new Error("Expected a JSON provider request");
+}
+
 export const roleFetch =
 	(role: string, socketPath = PROVIDER_SOCKET): typeof fetch =>
-	async (_url, init) => {
-		if (typeof init?.body !== "string") throw new Error("Expected a JSON provider request");
-		return providerFetch(`/providers/run/${role}`, init.body, init.signal ?? undefined, socketPath);
-	};
+	async (_url, init) =>
+		providerFetch(`/providers/run/${role}`, jsonBody(init), init?.signal ?? undefined, socketPath);
