@@ -4,7 +4,6 @@ import { connect } from "node:net";
 import { mkdtemp, readdir, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
-import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { pipeline } from "node:stream/promises";
 
@@ -30,6 +29,24 @@ async function readRequest() {
 	throw new Error("Incomplete Messages request");
 }
 
+/**
+ * Lines of a stream, split on "\n" only. readline also splits on U+2028 and U+2029, which iMessage text can contain
+ * and JSON allows unescaped, so it cuts one frame in two and the half no longer parses.
+ */
+async function* newlineLines(stream) {
+	let rest = "";
+	stream.setEncoding("utf8");
+	for await (const chunk of stream) {
+		rest += chunk;
+		for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
+			const line = rest.slice(0, end).replace(/\r$/, "");
+			rest = rest.slice(end + 1);
+			if (line) yield line;
+		}
+	}
+	if (rest.trim()) yield rest;
+}
+
 async function* rpc(method, params, watch = false) {
 	const child = spawn(imsg, ["rpc"], { stdio: ["pipe", "pipe", "ignore"] });
 	const exited = new Promise((resolve) => {
@@ -38,7 +55,6 @@ async function* rpc(method, params, watch = false) {
 	});
 	child.stdin.on("error", () => {});
 	child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) + "\n");
-	const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
 	const stop = () => child.kill();
 	process.once("SIGHUP", stop);
 	process.once("SIGTERM", stop);
@@ -47,7 +63,7 @@ async function* rpc(method, params, watch = false) {
 		process.stdin.resume();
 	}
 	try {
-		for await (const line of lines) {
+		for await (const line of newlineLines(child.stdout)) {
 			const frame = JSON.parse(line);
 			if (frame.error || frame.method === "watch.overflow" || frame.method === "error") throw new Error("Messages RPC failed or overflowed. Check imsg and Full Disk Access on the guest.");
 			if (frame.id === 1) {
@@ -64,7 +80,6 @@ async function* rpc(method, params, watch = false) {
 			process.stdin.removeListener("end", stop);
 			process.stdin.pause();
 		}
-		lines.close();
 		stop();
 	}
 }
@@ -73,8 +88,13 @@ async function request(method, params) {
 	for await (const result of rpc(method, params)) return result;
 }
 
+/** One JSON line. U+2028 and U+2029 are escaped so that no reader splits the frame on them. */
+function frameLine(value) {
+	return JSON.stringify(value).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029") + "\n";
+}
+
 function send(value) {
-	return new Promise((resolve, reject) => process.stdout.write(JSON.stringify(value) + "\n", (error) => error ? reject(error) : resolve()));
+	return new Promise((resolve, reject) => process.stdout.write(frameLine(value), (error) => error ? reject(error) : resolve()));
 }
 
 function publicMessage(message) {

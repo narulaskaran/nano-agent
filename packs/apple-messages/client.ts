@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type { Readable } from "node:stream";
 
 export interface Cursor {
 	generation: string;
@@ -30,6 +31,24 @@ export function connect(request: { op: string; [key: string]: unknown }, signal:
 	if (request.op === "watch") child.stdin.write(frame);
 	else child.stdin.end(frame);
 	return child;
+}
+
+/**
+ * Lines of a stream, split on "\n" only. readline also splits on U+2028 and U+2029, which iMessage text can contain
+ * and JSON allows unescaped, so it cuts one frame in two and the half no longer parses.
+ */
+export async function* newlineLines(stream: Readable): AsyncGenerator<string> {
+	let rest = "";
+	stream.setEncoding("utf8");
+	for await (const chunk of stream as AsyncIterable<string>) {
+		rest += chunk;
+		for (let end = rest.indexOf("\n"); end >= 0; end = rest.indexOf("\n")) {
+			const line = rest.slice(0, end).replace(/\r$/, "");
+			rest = rest.slice(end + 1);
+			if (line) yield line;
+		}
+	}
+	if (rest.trim()) yield rest;
 }
 
 export function completion(child: ChildProcessWithoutNullStreams): Promise<Error | undefined> {

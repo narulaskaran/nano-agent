@@ -1,9 +1,8 @@
 import type { DatabaseSync, StatementSync } from "node:sqlite";
-import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { confident, type DecisionRequest } from "../../src/decide.ts";
 import type { PackServiceContext } from "../../src/packs.ts";
-import { completion, connect, type Cursor, type Message } from "./client.ts";
+import { completion, connect, type Cursor, type Message, newlineLines } from "./client.ts";
 import { isNanoPost, isSelfChat, looksLikeCode, memoryBody, MENTION, selfHandles } from "./content.ts";
 import { collectForKb, kbEnabled, runKbLoop } from "./kb.ts";
 import { ChatDenylist } from "./denylist.ts";
@@ -89,11 +88,41 @@ function receiveSideMessage(db: DatabaseSync, message: Message, denied: ChatDeny
 	insert.run(message.id, chat, text.slice(start, start + 4000), Number(message.is_from_me), at, now);
 }
 
+/** A reconnect loop that fails right after its handshake is still an outage. It ends when a message gets through or a connection holds. */
+export class StreamHealth {
+	static readonly HOLDS_MS = 60_000;
+	static readonly ALERT_MS = 5 * 60_000;
+	#since: number;
+	#connectedAt = 0;
+	#alerted = false;
+
+	constructor(now: number) {
+		this.#since = now;
+	}
+
+	connected(now: number): void {
+		this.#connectedAt = now;
+	}
+
+	progress(): void {
+		this.#since = 0;
+		this.#alerted = false;
+	}
+
+	/** Records a dropped stream. True when the owner should now be told it has been down too long. */
+	failed(now: number): boolean {
+		if (this.#connectedAt && now - this.#connectedAt >= StreamHealth.HOLDS_MS) this.progress();
+		this.#connectedAt = 0;
+		this.#since ||= now;
+		if (this.#alerted || now - this.#since < StreamHealth.ALERT_MS) return false;
+		return this.#alerted = true;
+	}
+}
+
 async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDenylist, replies: boolean, kb: boolean) {
 	const { signal } = ctx;
 	const legacyExcluded = excludedChats(denied);
-	let disconnectedAt = Date.now();
-	let alerted = false;
+	const health = new StreamHealth(Date.now());
 	const insert = db.prepare("INSERT OR IGNORE INTO side_replies (id, chat, body, owner, sent_at, due_at) VALUES (?, ?, ?, ?, ?, ?)");
 	let state = db.prepare("SELECT generation, cursor FROM stream WHERE id = 1").get() as Cursor | undefined;
 	const initialize = db.prepare("INSERT INTO stream (id, generation, cursor) VALUES (1, ?, ?)");
@@ -103,7 +132,7 @@ async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDe
 	while (!signal.aborted) {
 		const child = connect({ op: "watch", start: state }, signal);
 		const done = completion(child);
-		const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+		const lines = newlineLines(child.stdout);
 		const handshake = setTimeout(() => child.kill(), 30_000);
 		try {
 			let ready = false;
@@ -120,8 +149,7 @@ async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDe
 					ready = true;
 					clearTimeout(handshake);
 					console.info("nano: Apple Messages stream connected");
-					disconnectedAt = 0;
-					alerted = false;
+					health.connected(Date.now());
 					continue;
 				}
 				const message = frame.message as Message;
@@ -139,19 +167,17 @@ async function receive(db: DatabaseSync, ctx: PackServiceContext, denied: ChatDe
 				});
 				state.cursor = message.id;
 				retry = 1000;
+				health.progress();
 			}
 			throw await done ?? new Error("Messages stream disconnected");
 		} catch (error) {
 			if (!signal.aborted) console.error("nano: Apple Messages stream retry:", error instanceof SyntaxError ? "invalid bridge response" : (error as Error).message);
 		} finally {
 			clearTimeout(handshake);
-			lines.close();
 			child.kill();
 			await done;
 		}
-		disconnectedAt ||= Date.now();
-		if (!signal.aborted && !alerted && Date.now() - disconnectedAt >= 5 * 60_000) {
-			alerted = true;
+		if (!signal.aborted && health.failed(Date.now())) {
 			void ctx.notifyOwner("Apple Messages has been disconnected for more than five minutes. Side-chat replies are delayed.")
 				.catch(() => console.warn("nano: Apple Messages sync alert could not be delivered"));
 		}
