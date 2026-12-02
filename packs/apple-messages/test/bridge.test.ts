@@ -15,7 +15,7 @@ import { loadConfig } from "../../../src/config.ts";
 import type { Decider, DecisionRequest } from "../../../src/decide.ts";
 import type { PackServiceContext } from "../../../src/packs.ts";
 import { ChatDenylist } from "../denylist.ts";
-import appleMessages, { excludedChats, messageDecision } from "../service.ts";
+import appleMessages, { excludedChats, messageDecision, StreamHealth } from "../service.ts";
 
 type DecisionResponse = Awaited<ReturnType<Decider["decide"]>>;
 
@@ -677,4 +677,86 @@ test("the chat denylist starts empty and applies additions and removals across o
 	assert.equal(watcher.has("iMessage;+;OtherChat"), false);
 	cli.set("iMessage;+;NewChat", false);
 	assert.equal(watcher.has("iMessage;+;NewChat"), false);
+});
+
+test("a message with a line or paragraph separator crosses the guest bridge and the watcher intact", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "nano-messages-separator-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const text = "Nano,\u2028please help\u2029now";
+	await mkdir(join(dir, "Library", "Messages"), { recursive: true });
+	const db = new DatabaseSync(join(dir, "Library", "Messages", "chat.db"));
+	db.exec("CREATE TABLE message (body TEXT); INSERT INTO message (rowid, body) VALUES (41, 'Old message');");
+	db.close();
+	// imsg writes these characters raw inside a JSON string, like any encoder that does not escape them.
+	await writeFile(join(dir, "imsg"), `#!/usr/bin/env node
+const { createInterface } = require("node:readline");
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method } = JSON.parse(line);
+  const message = { id: 42, chat_id: 1, chat_guid: "iMessage;+;chat123", sender: "friend@example.com", is_from_me: false, attachments: [], text: ${JSON.stringify(text)} };
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: method === "watch.subscribe" ? { subscription: 1 } : { messages: [message] } }));
+  if (method === "watch.subscribe") console.log(JSON.stringify({ jsonrpc: "2.0", method: "message", params: { message } }));
+});
+`, { mode: 0o700 });
+	await writeFile(join(dir, "ssh"), `#!/bin/sh
+exec "$NANO_TEST_NODE" "$NANO_TEST_BRIDGE" "$HOME/imsg"
+`, { mode: 0o700 });
+	withEnv(t, {
+		HOME: dir,
+		PATH: `${dir}:${process.env.PATH}`,
+		NANO_APPLE_MESSAGES_SSH_CONFIG: join(dir, "unused"),
+		NANO_APPLE_MESSAGES_WATCH: "on",
+		NANO_APPLE_MESSAGES_REPLY: "off",
+		NANO_TEST_NODE: process.execPath,
+		NANO_TEST_BRIDGE: bridge,
+	});
+	// History is one frame that the CLI parses as a whole. The bridge keeps it on one line without raw separators.
+	const raw = (await exec(process.execPath, [cli, "history", "1"], { env: process.env })).stdout;
+	assert.equal(raw.includes("\u2028") || raw.includes("\u2029"), false);
+	assert.equal(JSON.parse(raw).messages[0].text, text);
+	const notices: string[] = [];
+	const requests: DecisionRequest[] = [];
+	const abort = new AbortController();
+	const service = startService(dir, abort.signal, {
+		decider: {
+			allow() {},
+			async decide(request) {
+				requests.push(request);
+				return { model: "test-model", answers: { action: { type: "choice", choice: "notify", confidence: 0.98 } } };
+			},
+		},
+		notifyOwner: async (message) => void notices.push(message),
+	});
+	try {
+		const deadline = Date.now() + 6000;
+		while (!notices.length && Date.now() < deadline) await sleep(25);
+		assert.match(notices[0] ?? "", /message 42/);
+		assert.equal((requests[0]?.state as { message: string }).message, text);
+	} finally {
+		abort.abort();
+		await service;
+	}
+});
+
+test("a stream that drops right after its handshake still counts as an outage until a message gets through", () => {
+	const minute = 60_000;
+	const health = new StreamHealth(0);
+	// A poisoned message: connect, fail at once, reconnect, forever.
+	let alerts = 0;
+	for (let at = minute; at <= 12 * minute; at += minute) {
+		health.connected(at - 100);
+		if (health.failed(at)) alerts++;
+	}
+	assert.equal(alerts, 1);
+	// A message getting through ends the outage and re-arms the alert.
+	health.progress();
+	for (let at = 13 * minute; at <= 20 * minute; at += minute) {
+		health.connected(at - 100);
+		if (health.failed(at)) alerts++;
+	}
+	assert.equal(alerts, 2);
+	// A connection that held for a minute is healthy: a later drop starts a fresh outage.
+	const steady = new StreamHealth(0);
+	steady.connected(minute);
+	assert.equal(steady.failed(20 * minute), false);
+	assert.equal(steady.failed(24 * minute), false);
 });
