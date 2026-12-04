@@ -1,7 +1,7 @@
 // Vault daemon. Runs as the nano-vault user. Serves the browser, the credential
 // store and the portal. Nothing returned on the socket contains a secret.
 
-import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import { normalizeIp, parseAllow } from "./net.mjs";
 import { DEFAULT_DOWNLOADS, DEFAULT_PORT, DEFAULT_VAULT_DIR, VAULT_SOCKET } from "./paths.mjs";
 import { evalAllowed, loginUrlAllowed, navigationAllowed, normalizeSite } from "./policy.mjs";
 import { chooseBinds, createPortal } from "./portal.mjs";
+import { applyCodexOp, takeStagedOps } from "./codex.mjs";
 import { handleProviderApi } from "./provider-api.mjs";
 import { providerSecrets } from "./providers.mjs";
 import { collectSecrets } from "./secrets.mjs";
@@ -81,6 +82,22 @@ function main() {
 		saveStore(dir, next);
 		data = next;
 	};
+	// Changes staged by `vault-codex` (vault user only). Errors are logged without values.
+	const applyStaged = () => {
+		for (const { name, op, error } of takeStagedOps(dir)) {
+			let result = "ok";
+			try {
+				if (error) throw new Error(error);
+				write((store) => applyCodexOp(store, op));
+			} catch (e) {
+				result = scrub(String(e.message).replace(/[\r\n]/g, " "));
+			}
+			console.error(`nano-vault: ${name}: ${result}`);
+			writeFileSync(resolve(dir, `${name}.result`), result, { mode: 0o600 });
+		}
+	};
+	applyStaged();
+	setInterval(applyStaged, 2000).unref();
 	const sites = () => data.entries.filter((entry) => entry.kind === "login").map((entry) => entry.site);
 
 	const browser = createBrowserHost({
@@ -151,7 +168,7 @@ function main() {
 	const socket = createJsonSocketServer(answer, {
 		onRequest(req, res) {
 			if (!req.url?.startsWith("/providers/")) return false;
-			void handleProviderApi(req, res, { read: () => data, scrub });
+			void handleProviderApi(req, res, { read: () => data, scrub, write });
 			return true;
 		},
 	});

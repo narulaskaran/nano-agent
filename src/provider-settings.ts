@@ -1,4 +1,5 @@
 import type { Model } from "@earendil-works/pi-ai";
+import { streamSimple as streamCodex } from "@earendil-works/pi-ai/api/openai-codex-responses";
 import { streamSimple } from "@earendil-works/pi-ai/api/openai-completions";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { type Config, DEFAULT_LOCAL_CONTEXT, MAX_OUTPUT_TOKENS, vaultLocalModel } from "./config.ts";
@@ -30,6 +31,18 @@ export function withBodySessionId<T extends { sessionId?: string; onPayload?: (p
 	};
 }
 
+/**
+ * Pi reads the ChatGPT account from the access token before sending. The vault replaces the whole auth with the
+ * real login, so Nano only needs a token-shaped placeholder; it is unsigned and grants nothing.
+ */
+const CODEX_PLACEHOLDER = [
+	{ alg: "none" },
+	{ "https://api.openai.com/auth": { chatgpt_account_id: "vault" } },
+]
+	.map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+	.concat("vault")
+	.join(".");
+
 const states = new WeakMap<Config, { signature: string; main: [string, string]; local: Config["local"] }>();
 
 /** Read metadata each turn. Endpoint and key selection remain inside the daemon. */
@@ -60,17 +73,21 @@ export function applyProviderSettings(config: Config, runtime: ModelRuntime, set
 		const provider = `nano-vault-${role}`;
 		const contextWindow = route.contextWindow || DEFAULT_LOCAL_CONTEXT;
 		const source = connection.catalogProvider ? runtime.getModel(connection.catalogProvider, route.model) : undefined;
+		const codex = connection.catalogProvider === "openai-codex";
 		runtime.registerProvider(provider, {
 			name: `Owner configured ${role}`,
 			baseUrl: `http://nano-vault/${role}`,
-			api: "openai-completions",
+			api: codex ? "openai-codex-responses" : "openai-completions",
 			apiKey: "vault-proxy",
 			streamSimple: (model, context, options) =>
-				streamSimple(model as Model<"openai-completions">, context, {
-					...withBodySessionId(options, connection.catalogProvider === "openrouter"),
-					apiKey: "vault-proxy",
-					fetch: roleFetch(role),
-				}),
+				codex
+					? // The vault buffers each reply, so use server-sent events, not Codex's websocket.
+						streamCodex(model as Model<"openai-codex-responses">, context, { ...options, apiKey: CODEX_PLACEHOLDER, transport: "sse", fetch: roleFetch(role) })
+					: streamSimple(model as Model<"openai-completions">, context, {
+							...withBodySessionId(options, connection.catalogProvider === "openrouter"),
+							apiKey: "vault-proxy",
+							fetch: roleFetch(role),
+						}),
 			models: [
 				{
 					id: route.model,

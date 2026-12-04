@@ -42,6 +42,18 @@ The portal's **Providers** page saves a model connection (base URL, key, API for
 
 Formats: **OpenAI-compatible** (DeepSeek and OpenRouter presets), **Anthropic Messages**, and **Bark / Woof** (local speech).
 
+### ChatGPT subscription (Codex)
+
+A **ChatGPT (Codex)** connection runs chat work on a ChatGPT plan instead of API credit, for example background tasks on `gpt-6-luna` while the main conversation stays on another connection. It serves chat only: it has no decision endpoint, so decisions still need an OpenRouter or System One connection. Sign in with `codex login` on any machine, then import that login as the vault user:
+
+```
+docker compose exec -T -u nano-vault nano vault-codex import codex < ~/.codex/auth.json
+docker compose exec -T -u nano-vault nano vault-codex assign codex background gpt-6-luna
+docker compose exec -T -u nano-vault nano vault-codex unassign codex background
+```
+
+`import` creates the connection if needed; `assign` and `unassign` set the main or background job (the portal works too). The daemon renews the login before it expires and stores the new tokens. Refresh tokens rotate, so a renewal by the vault signs out the Codex CLI copy. To share the CLI's login instead, import it with `--no-renew` and import it again whenever the CLI renews it (for example from cron when the file changes); the vault then never renews it. Nano never receives the tokens: it sends the request body to the daemon, which adds the login and the ChatGPT account. Usage limits arrive as HTTP 429 errors; no fallback is used unless you assign one.
+
 Guarantees:
 
 - Keys are never returned in settings, and changing a connection's base URL clears its key.

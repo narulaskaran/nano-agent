@@ -72,3 +72,27 @@ test("replies are capped so OpenRouter does not reserve a whole output allowance
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
+
+test("a ChatGPT (Codex) background route uses Pi's Codex API while main stays on its own connection", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "nano-codex-role-"));
+	try {
+		const config = loadConfig({ NANO_CHANNEL: "stdin", NANO_DATA_DIR: dir, NANO_MODEL: "openrouter/deepseek/deepseek-v4.1-flash" });
+		const runtime = await ModelRuntime.create({ authPath: join(dir, "auth.json"), modelsPath: null, refreshOnCreate: false });
+		applyProviderSettings(config, runtime, {
+			providers: [
+				{ id: "router", capabilities: ["chat"], local: false, catalogProvider: "openrouter" },
+				{ id: "codex", capabilities: ["chat"], local: false, catalogProvider: "openai-codex" },
+			],
+			roles: {
+				main: { provider: "router", model: "deepseek/deepseek-v4.1-flash", contextWindow: 65536 },
+				background: { provider: "codex", model: "gpt-6-luna", contextWindow: 272000 },
+			},
+		});
+		assert.equal(runtime.getModel(config.modelProvider, config.modelId)?.api, "openai-completions");
+		const background = runtime.getModel(config.background!.provider, config.background!.modelId);
+		assert.equal(background?.api, "openai-codex-responses");
+		assert.equal(background?.reasoning, true);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
