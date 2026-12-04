@@ -46,7 +46,7 @@ function wallTime(date: unknown, time: string): string {
 
 export async function reminderReply(
 	job: ReminderJob, db: DatabaseSync, context: string, images: string, pending: PendingQuestion | undefined,
-	ctx: PackServiceContext, signal: AbortSignal, active: () => boolean, approved: (text: string) => Promise<boolean>,
+	ctx: Pick<PackServiceContext, "config" | "compose">, signal: AbortSignal, active: () => boolean, approved: (text: string) => Promise<boolean>,
 ): Promise<string | undefined> {
 	const format = (at: number, timeZone: string) => new Intl.DateTimeFormat("en-US", {
 		timeZone, weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",

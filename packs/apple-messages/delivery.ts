@@ -70,7 +70,7 @@ async function processReply(db: DatabaseSync, job: DeliveryJob, ctx: PackService
 	} catch {
 		if (ctx.signal.aborted) return;
 		if (job.attempts < 2) {
-			db.prepare("UPDATE side_replies SET attempts = attempts + 1, due_at = ? WHERE id = ?").run(Date.now() + 2000, id);
+			db.prepare(`UPDATE ${table} SET attempts = attempts + 1, due_at = ? WHERE id = ?`).run(Date.now() + 2000, id);
 			return;
 		}
 		outcome = { text: UNAVAILABLE, kind: "unavailable" } as const;
@@ -109,7 +109,7 @@ export async function runReplies(db: DatabaseSync, ctx: PackServiceContext, deni
 		UNION ALL
 		SELECT id, chat, body, 1, at, due_at, attempts, outgoing, attempt_at, notice, 1
 		FROM side_reminders WHERE due_at <= ?
-		ORDER BY due_at, id, reminder`);
+		ORDER BY id, reminder`);
 	const running = new Map<string, Promise<void>>();
 	try {
 		while (!ctx.signal.aborted) {

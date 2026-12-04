@@ -113,10 +113,12 @@ createInterface({ input: process.stdin }).once("line", (line) => {
 	const ctx = {
 		config,
 		decider,
+		remindOwner: () => assert.fail("Side-chat requests never use the private scheduler"),
 		notifyOwner: async (text: string) => void notices.push(text),
 		compose: async (system, user, _signal, options) => {
 			const input = JSON.parse(user);
 			if (system.startsWith("Describe the images")) {
+				assert.notEqual(input.message, "Nano remind me at 11am tomorrow to wire money", "participant requests do not invoke vision");
 				assert.deepEqual(options?.images?.map((image) => image.data), [Buffer.from("jpg").toString("base64")]);
 				return `The launch is on ${tomorrow}.`;
 			}
