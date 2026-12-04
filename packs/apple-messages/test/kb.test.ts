@@ -146,7 +146,6 @@ test("a batch files matched stretches per matter, reviews the rest, and promotes
 		config: { ...loadConfig({ NANO_CHANNEL: "stdin", NANO_DATA_DIR: dir, NANO_OWNER: "owner" }), kbDir: kb },
 		signal: new AbortController().signal,
 		notifyOwner: async () => assert.fail("capture is silent"),
-		remindOwner: () => assert.fail("capture sets no reminders"),
 		decider: {
 			allow() {},
 			async decide(request) {
@@ -214,7 +213,7 @@ test("a failed review keeps its rejects for the next run", async (t) => {
 	const ctx: PackServiceContext = {
 		config: { ...loadConfig({ NANO_CHANNEL: "stdin", NANO_DATA_DIR: dir, NANO_OWNER: "owner" }), kbDir: kb },
 		signal: new AbortController().signal,
-		notifyOwner: async () => {}, remindOwner: () => ({ at: 0 }),
+		notifyOwner: async () => {},
 		decider: { allow() {}, decide: async () => ({ model: "t", answers: { matter: { type: "choice", choice: "unmatched", probabilities: { unmatched: 0.8, junk: 0.2 } }, change: { type: "noul", noul: 0.6 } } }) },
 		compose: async (_s, input) => {
 			if (fail) throw new Error("model down");

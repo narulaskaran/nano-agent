@@ -46,7 +46,7 @@ Use the same trigger for follow-ups, such as `What about Friday, Nano?`. Include
 
 ## Reminders
 
-- A reminder the owner asks for in a side chat is scheduled for the owner alone and delivered in their private conversation. Side chats get no scheduled posts.
+- The owner can schedule a one-time reminder in the side chat where they asked. The runtime fixes the destination to that chat, checks the outgoing text before saving, and rechecks chat controls before sending. Nano resolves dates and times from the same chat, including recent screenshots, and uses 10 a.m. when the date is known and the time is unspecified.
 - Only the owner's messages can create one. The model reads the request into a time and a short task with no tools; the runtime validates it, schedules a plain message job, and posts a fixed confirmation.
 
 ## Reply controls
