@@ -70,13 +70,18 @@ export async function reminderReply(
 	}
 	const task = typeof read.task === "string" ? oneLine(read.task, 300) : "";
 	if (!task) throw new Error("Invalid reminder task");
+	const text = `Reminder: ${task}`;
+	if (privatePattern(text)) return "I can’t post a reminder with those details here.";
 	const time = read.time === null ? null : read.time;
 	if (time !== null && !isTime(time)) throw new Error("Invalid reminder time");
 	if (read.date === null) {
-		db.prepare(`INSERT INTO side_reminder_questions (chat, task, time, expires_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT(chat) DO UPDATE SET task = excluded.task, time = excluded.time, expires_at = excluded.expires_at`)
-			.run(job.chat, task, time, job.sent_at + QUESTION_TTL);
-		return ASK_DATE;
+		return transaction(db, () => {
+			if (!active()) return;
+			db.prepare(`INSERT INTO side_reminder_questions (chat, task, time, expires_at) VALUES (?, ?, ?, ?)
+				ON CONFLICT(chat) DO UPDATE SET task = excluded.task, time = excluded.time, expires_at = excluded.expires_at`)
+				.run(job.chat, task, time, job.sent_at + QUESTION_TTL);
+			return ASK_DATE;
+		});
 	}
 	const input = wallTime(read.date, time ?? "10:00");
 	const at = parseLocalTime(input, timeZone);
@@ -84,15 +89,15 @@ export async function reminderReply(
 	const shown = zonedParts(new Date(at), timeZone);
 	if (Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute, shown.second) !== wanted.getTime()) return INVALID_TIME;
 	if (at <= job.sent_at) return PAST;
-	const text = `Reminder: ${task}`;
-	if (privatePattern(text) || !await approved(text)) return "I can’t post a reminder with those details here.";
-	if (!active()) return;
+	if (!await approved(text)) return "I can’t post a reminder with those details here.";
 	const saved = transaction(db, () => {
+		if (!active()) return;
 		db.prepare("INSERT OR IGNORE INTO side_reminders (id, chat, body, at, due_at) VALUES (?, ?, ?, ?, ?)")
 			.run(job.id, job.chat, text, at, at);
 		db.prepare("DELETE FROM side_reminder_questions WHERE chat = ?").run(job.chat);
 		return db.prepare("SELECT at FROM side_reminders WHERE id = ? AND chat = ?").get(job.id, job.chat) as { at: number };
 	});
+	if (!saved) return;
 	console.info(`nano: Apple Messages side-chat reminder scheduled for message ${job.id}`);
 	return confirm(saved.at, timeZone);
 }
