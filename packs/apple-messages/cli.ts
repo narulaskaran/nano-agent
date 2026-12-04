@@ -29,6 +29,8 @@ const usage = `Usage:
   nano-messages pause CHAT_ID                # stop replies while retaining memory capture
   nano-messages resume CHAT_ID
   nano-messages stop CHAT_ID                 # remove the chat from the live allowlist
+  nano-messages reminders [CHAT_ID]          # list pending same-chat reminders
+  nano-messages reminder-cancel MESSAGE_ID   # cancel a pending same-chat reminder
   nano-messages memory [query]                # private attributed notes across chats
   nano-messages memory-backfill CHAT_ID [limit]
   nano-messages memory-correct NOTE_ID "replacement"
@@ -76,6 +78,12 @@ async function main() {
 		case "stop":
 			if (second !== undefined) throw new Error(usage);
 			return changeChat(op, integer(first, 1));
+		case "reminders":
+			if (second !== undefined) throw new Error(usage);
+			return printReminders(first === undefined ? undefined : integer(first, 1));
+		case "reminder-cancel":
+			if (second !== undefined) throw new Error(usage);
+			return cancelReminder(integer(first, 1));
 		case "memory":
 			if (second !== undefined) throw new Error(usage);
 			return printMemory(first);
@@ -168,6 +176,21 @@ async function changeChat(action: ChatControl, id: number) {
 	using db = openInbox(loadConfig().dataDir);
 	if (!transaction(db, () => controlChat(db, chat.guid, action))) throw new Error("Chat is not on the side-chat allowlist");
 	console.log(JSON.stringify({ status: action, id, name: chat.name || undefined }));
+}
+
+async function printReminders(id?: number) {
+	const chat = id === undefined ? undefined : await lookupChat({ chat_id: id });
+	if (id !== undefined && !chat) throw new Error("Chat not found");
+	using db = openInbox(loadConfig().dataDir);
+	const reminders = db.prepare(`SELECT id AS messageId, chat, body, at FROM side_reminders
+		WHERE attempt_at IS NULL AND (? IS NULL OR chat = ?) ORDER BY at, id`).all(chat?.guid ?? null, chat?.guid ?? null);
+	console.log(JSON.stringify({ reminders: reminders.map((row) => ({ ...row, at: new Date(Number(row.at)).toISOString() })) }));
+}
+
+function cancelReminder(id: number) {
+	using db = openInbox(loadConfig().dataDir);
+	const canceled = db.prepare("DELETE FROM side_reminders WHERE id = ? AND attempt_at IS NULL").run(id).changes;
+	console.log(JSON.stringify({ canceled: Boolean(canceled), messageId: id }));
 }
 
 /** Batches, counts and per-stretch outcomes with gists. No message text: what was filed is in <data>/capture/capture.jsonl. */

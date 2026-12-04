@@ -36,6 +36,15 @@ export function openInbox(dataDir: string): DatabaseSync {
 			outgoing TEXT, attempt_at INTEGER, notice TEXT
 		);
 		CREATE INDEX IF NOT EXISTS side_replies_chat ON side_replies (chat, id);
+		CREATE TABLE IF NOT EXISTS side_reminders (
+			id INTEGER PRIMARY KEY, chat TEXT NOT NULL COLLATE NOCASE, body TEXT NOT NULL,
+			at INTEGER NOT NULL, due_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+			outgoing TEXT, attempt_at INTEGER, notice TEXT
+		);
+		CREATE INDEX IF NOT EXISTS side_reminders_due ON side_reminders (due_at);
+		CREATE TABLE IF NOT EXISTS side_reminder_questions (
+			chat TEXT PRIMARY KEY COLLATE NOCASE, task TEXT NOT NULL, time TEXT, expires_at INTEGER NOT NULL
+		);
 		CREATE TABLE IF NOT EXISTS side_memory_pending (
 			id INTEGER PRIMARY KEY, chat TEXT NOT NULL COLLATE NOCASE, actor TEXT NOT NULL,
 			actor_name TEXT, owner INTEGER NOT NULL, sent_at INTEGER NOT NULL, body TEXT NOT NULL, due_at INTEGER NOT NULL
@@ -104,6 +113,7 @@ export function controlChat(db: DatabaseSync, chat: string, action: ChatControl)
 	const current = chatState(db, chat);
 	if (action === "pause" || action === "resume") {
 		if (!current?.enabled) return false;
+		if (current.paused) db.prepare("DELETE FROM side_reminders WHERE chat = ? AND due_at <= ? AND attempt_at IS NULL").run(chat, Date.now());
 		db.prepare("UPDATE side_chats SET paused = ? WHERE chat = ?").run(Number(action === "pause"), chat);
 	} else {
 		const enabled = Number(action === "enable");
@@ -114,8 +124,12 @@ export function controlChat(db: DatabaseSync, chat: string, action: ChatControl)
 	}
 	if (action === "stop" || action === "pause") {
 		db.prepare("DELETE FROM side_replies WHERE chat = ? AND attempt_at IS NULL").run(chat);
+		db.prepare("DELETE FROM side_reminder_questions WHERE chat = ?").run(chat);
 	}
-	if (action === "stop") db.prepare("DELETE FROM side_memory_pending WHERE chat = ?").run(chat);
+	if (action === "stop") {
+		db.prepare("DELETE FROM side_memory_pending WHERE chat = ?").run(chat);
+		db.prepare("DELETE FROM side_reminders WHERE chat = ? AND attempt_at IS NULL").run(chat);
+	}
 	return true;
 }
 
@@ -149,11 +163,11 @@ export function privateNotes(db: DatabaseSync, query = ""): (MemoryNote & { name
 export function purgeSelfChats(db: DatabaseSync, isSelf: (chat: string) => boolean): number {
 	return transaction(db, () => {
 		const chats = new Set<string>();
-		for (const table of ["side_chats", "side_memory", "side_memory_pending", "side_replies", "kb_inbox"]) {
+		for (const table of ["side_chats", "side_memory", "side_memory_pending", "side_replies", "side_reminders", "side_reminder_questions", "kb_inbox"]) {
 			for (const row of db.prepare(`SELECT DISTINCT chat FROM ${table}`).all()) if (isSelf(String(row.chat))) chats.add(String(row.chat));
 		}
 		for (const chat of chats) {
-			for (const table of ["side_chats", "side_memory", "side_memory_pending", "side_replies", "kb_inbox", "kb_stretches"]) {
+			for (const table of ["side_chats", "side_memory", "side_memory_pending", "side_replies", "side_reminders", "side_reminder_questions", "kb_inbox", "kb_stretches"]) {
 				db.prepare(`DELETE FROM ${table} WHERE chat = ?`).run(chat);
 			}
 		}

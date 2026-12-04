@@ -5,17 +5,18 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadConfig } from "../../../src/config.ts";
-import { ownerReminders, type PackServiceContext } from "../../../src/packs.ts";
-import { Scheduler } from "../../../src/scheduler.ts";
+import type { PackServiceContext } from "../../../src/packs.ts";
 import { ChatDenylist } from "../denylist.ts";
 import { REMINDER_HINT } from "../remind.ts";
 import appleMessages from "../service.ts";
+import { controlChat, openInbox, transaction } from "../state.ts";
 
 const NY = "America/New_York";
 const CHAT = "iMessage;+;chat123";
+const OTHER = "iMessage;+;chat456";
 
-test("only wording about reminding is read as a possible reminder request", () => {
-	for (const text of ["Nano remind Sam to call", "Nano, set a reminder", "nano ping me at 5", "Nano don’t let me forget the tickets", "Nano REMINDERS please"]) {
+test("only reminder wording opens the reminder parser without a pending question", () => {
+	for (const text of ["Nano remind Sam to call", "Nano, set a reminder", "nano ping me at 5", "Nano don’t let me forget the tickets"]) {
 		assert.match(text, REMINDER_HINT, text);
 	}
 	for (const text of ["Nano what is the weather", "Nano is the remainder zero?", "Nano grab me a ping pong table"]) {
@@ -23,31 +24,44 @@ test("only wording about reminding is read as a possible reminder request", () =
 	}
 });
 
-test("the owner's side-chat reminder request becomes a private scheduler reminder; nobody else can set one", async (t) => {
+test("side-chat reminders use images, default to 10am, and use the same chat after restart", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "nano-messages-remind-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
 	await writeFile(join(dir, "settings.json"), JSON.stringify({ timezone: NY }));
-	const request = "Nano remind Sam to book the table at 11am tomorrow";
-	const messages: [text: string, fromMe: boolean][] = [
-		[request, true],
+	const capturedAt = new Date();
+	const day = (offset: number) => new Intl.DateTimeFormat("en-CA", { timeZone: NY }).format(capturedAt.getTime() + offset * 86_400_000);
+	const tomorrow = day(1);
+	const messages: [text: string, fromMe: boolean, chat?: string][] = [
+		["Launch info", true],
+		["Nano remind us about this when it drops", true],
 		["Nano remind me at 11am tomorrow to wire money", false],
 		["Nano remind me what we said about dinner", true],
-		["Nano remind me to call", true],
+		["Nano remind me to call at 11am on the delivery day", true],
+		["Nano tomorrow", true, OTHER],
+		["Nano tomorrow", false],
+		["Nano tomorrow", true],
 		["Nano remind me yesterday to call", true],
 		["Nano remind me every Monday at 9 to call", true],
 		["Nano remind me about the garbled one", true],
 		["Nano remind me about the impossible date", true],
-		["Nano remind me, then withdraw", true],
+		["Nano remind me about user@example.com tomorrow", true],
+		["Nano remind me in my private chat tomorrow", true],
+		["Nano remind me about a declined topic tomorrow", true],
+		["Nano remind me about a withdrawn topic tomorrow", true],
+		["Too late to be the screenshot", false],
 	];
 	const setup = {
 		PATH: `${dir}:${process.env.PATH}`,
 		NANO_APPLE_MESSAGES_SSH_CONFIG: join(dir, "unused"),
 		NANO_APPLE_MESSAGES_WATCH: "on",
 		NANO_APPLE_MESSAGES_REPLY: "on",
-		NANO_APPLE_MESSAGES_CHATS: CHAT,
+		NANO_APPLE_MESSAGES_CHATS: `${CHAT},${OTHER}`,
 		NANO_APPLE_MESSAGES_WEB: "off",
-		NANO_TEST_SENT: join(dir, "sent.jsonl"),
-		NANO_TEST_MESSAGES: JSON.stringify(messages),
+		NANO_TEST_EVENTS: join(dir, "events.jsonl"),
+		NANO_TEST_MESSAGES: JSON.stringify(messages.map(([text, is_from_me, chat = CHAT], i) => ({
+			id: i + 1, chat_id: chat === CHAT ? 7 : 8, chat_guid: chat, is_from_me, text, created_at: capturedAt.toISOString(),
+			attachments: i === 0 || i === 16 ? [{ mime_type: "image/heic" }] : [],
+		}))),
 	};
 	const previous = Object.fromEntries(Object.keys(setup).map((key) => [key, process.env[key]]));
 	Object.assign(process.env, setup);
@@ -62,117 +76,144 @@ const { appendFileSync } = require("node:fs");
 const { createInterface } = require("node:readline");
 createInterface({ input: process.stdin }).once("line", (line) => {
   const request = JSON.parse(line);
-  if (request.op === "send") return appendFileSync(process.env.NANO_TEST_SENT, line + "\\n");
-  if (request.op === "chat") return console.log(JSON.stringify({ chat: { id: 7 } }));
-  if (request.op === "history") return console.log(JSON.stringify({ messages: [] }));
+  const messages = JSON.parse(process.env.NANO_TEST_MESSAGES);
+  if (request.op === "send" || request.op === "image") appendFileSync(process.env.NANO_TEST_EVENTS, line + "\\n");
+  if (request.op === "send") return;
+  if (request.op === "image") {
+    console.log(JSON.stringify({ mime_type: "image/jpeg", size: 3 }));
+    return process.stdout.write("jpg");
+  }
+  if (request.op === "chat") return console.log(JSON.stringify({ chat: { id: request.chat_guid === ${JSON.stringify(CHAT)} ? 7 : 8 } }));
+  if (request.op === "history") {
+    const indexed = JSON.parse(process.env.NANO_TEST_INDEXED ?? "[]");
+    return console.log(JSON.stringify({ messages: [...messages, ...indexed].filter(m => m.chat_id === request.id) }));
+  }
   console.log(JSON.stringify({ kind: "ready", generation: "guest-1", cursor: request.start?.cursor ?? 0 }));
   if (request.start) return;
-  JSON.parse(process.env.NANO_TEST_MESSAGES).forEach(([text, is_from_me], i) => console.log(JSON.stringify({ kind: "message", message: {
-    id: i + 1, chat_id: 7, chat_guid: "${CHAT}", sender: "friend@example.com", is_from_me, attachments: [], text,
-  }})));
+  for (const message of messages) console.log(JSON.stringify({ kind: "message", message }));
   process.stdin.unref();
 });
 `, { mode: 0o700 });
 
-	// Tomorrow's date on the owner's wall clock, as a model resolving "tomorrow" would write it.
-	const day = (offset: number) => new Intl.DateTimeFormat("en-CA", { timeZone: NY }).format(Date.now() + offset * 86_400_000);
-	const tomorrow = `${day(1)}T11:00`;
-	const readings: [match: string, reading: string][] = [
-		["book the table", "```json\n" + JSON.stringify({ kind: "set", at: tomorrow, task: "remind Sam to\nbook the table" }) + "\n```"],
-		["what we said", JSON.stringify({ kind: "none" })],
-		["remind me to call", JSON.stringify({ kind: "no_time" })],
-		["yesterday", JSON.stringify({ kind: "set", at: `${day(-1)}T09:00`, task: "call" })],
-		["every Monday", JSON.stringify({ kind: "repeat" })],
-		["garbled", "Sure, I will!"],
-		["impossible date", JSON.stringify({ kind: "set", at: "2027-02-30T09:00", task: "call" })],
-		["withdraw", JSON.stringify({ kind: "set", at: tomorrow, task: "never saved" })],
-	];
-
 	const config = loadConfig({ NANO_CHANNEL: "stdin", NANO_DATA_DIR: dir, NANO_OWNER: "owner" });
-	const delivered: { spaceId: string; text: string }[] = [];
+	const decisions: string[] = [];
 	const decider: PackServiceContext["decider"] = {
 		allow() {},
-		async decide() {
-			return { model: "test-model", answers: { verdict: { type: "choice", choice: "send", confidence: 0.97 } } };
+		async decide(request) {
+			const body = String((request.state as Record<string, unknown>).draft_reply);
+			decisions.push(body);
+			return { model: "test-model", answers: { verdict: { type: "choice", choice: body.includes("declined topic") ? "block" : "send", confidence: 0.97 } } };
 		},
 	};
-	const scheduler = new Scheduler(config, {
-		send: async (spaceId, text) => void delivered.push({ spaceId, text }),
-		task: async () => assert.fail("a reminder never starts an agent turn"),
-		background: async () => assert.fail("a reminder never starts a worker"),
-	}, { decider });
-	const remindOwner = ownerReminders(scheduler, config.owner);
 	using denylist = new ChatDenylist(dir);
-	const read: string[] = [];
-	const drafted: string[] = [];
-	const abort = new AbortController();
-	const service = appleMessages({
+	using db = openInbox(dir);
+	const parses: string[] = [];
+	const notices: string[] = [];
+	const set = (task: string, date: string | null, time: string | null) => JSON.stringify({ kind: "set", date, time, task });
+	const ctx = {
 		config,
-		signal: abort.signal,
 		decider,
-		notifyOwner: async () => {},
-		remindOwner,
+		remindOwner: () => assert.fail("Side-chat requests never use the private scheduler"),
+		notifyOwner: async (text: string) => void notices.push(text),
 		compose: async (system, user, _signal, options) => {
-			if (/set a reminder/.test(system)) {
-				assert.equal(options, undefined, "reading a request lends no tools");
-				const input = JSON.parse(user);
-				assert.equal(input.timezone, NY);
-				read.push(input.message);
-				if (input.message.includes("withdraw")) denylist.set(CHAT, true);
-				const found = readings.find(([match]) => JSON.stringify(input).includes(match));
-				assert.ok(found, input.message);
-				return found[1];
+			const input = JSON.parse(user);
+			if (system.startsWith("Describe the images")) {
+				assert.notEqual(input.message, "Nano remind me at 11am tomorrow to wire money", "participant requests do not invoke vision");
+				assert.deepEqual(options?.images?.map((image) => image.data), [Buffer.from("jpg").toString("base64")]);
+				return `The launch is on ${tomorrow}.`;
 			}
-			drafted.push(JSON.parse(user).message);
-			return "An ordinary reply.";
+			if (!system.startsWith("You read the latest message")) return "An ordinary reply.";
+			assert.equal(options, undefined);
+			assert.equal(input.timezone, NY);
+			const message = input.message as string;
+			parses.push(message);
+			if (message.includes("when it drops")) {
+				assert.equal(input.shared_images, `The launch is on ${tomorrow}.`);
+				return set("launch day", tomorrow, null);
+			}
+			if (message.includes("delivery day")) return set("call", null, "11:00");
+			if (message === "Nano tomorrow") {
+				assert.deepEqual(input.pending_task, { task: "call", time: "11:00" });
+				return set("call", tomorrow, "11:00");
+			}
+			if (message.includes("yesterday")) return set("call", day(-1), "09:00");
+			if (message.includes("every Monday")) return '{"kind":"repeat"}';
+			if (message.includes("what we said")) return '{"kind":"none"}';
+			if (message.includes("garbled")) return "Sure, I will!";
+			if (message.includes("impossible date")) return set("call", "2027-02-30", "09:00");
+			if (message.includes("user@example.com")) return set("email user@example.com", tomorrow, null);
+			if (message.includes("my private chat")) return '{"kind":"other_chat"}';
+			if (message.includes("declined topic")) return set("declined topic", tomorrow, null);
+			if (message.includes("withdrawn topic")) {
+				denylist.set(CHAT, true);
+				return set("withdrawn topic", tomorrow, null);
+			}
+			assert.fail(message);
 		},
-	});
+	} satisfies Omit<PackServiceContext, "signal">;
+
+	const events = async () => (await readFile(setup.NANO_TEST_EVENTS, "utf8").catch(() => "")).trim().split("\n").filter(Boolean)
+		.map((line) => JSON.parse(line) as { op: string; id?: number; chat_guid?: string; text?: string });
+	const sent = async () => (await events()).filter((request) => request.op === "send");
+	const until = async (done: () => boolean | Promise<boolean>) => {
+		const deadline = Date.now() + 15_000;
+		while (!await done()) {
+			assert.ok(Date.now() < deadline, "the watcher did not finish");
+			await sleep(25);
+		}
+	};
+
+	const first = new AbortController();
+	const service = appleMessages({ ...ctx, signal: first.signal });
 	try {
-		const sentTexts = async () => (await readFile(setup.NANO_TEST_SENT, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).text as string);
-		const deadline = Date.now() + 10_000;
-		while ((read.length < 8 || (await sentTexts()).length < 8) && Date.now() < deadline) await sleep(25);
-		await sleep(300);
-		const sent = await sentTexts();
-
-		assert.deepEqual(read, messages.filter(([, fromMe]) => fromMe).map(([text]) => text), "only the owner's requests are read as reminders");
-		assert.deepEqual(drafted, [messages[1][0], messages[2][0]], "a participant and a non-reminder go to the ordinary draft");
-		assert.match(sent[0], /^🤖 Reminder set for \w{3}, \w{3} \d{1,2}, \d{4}, 11:00\sAM\. It will arrive privately, so nothing will be posted here then\.$/u);
-		assert.doesNotMatch(sent[0], /Sam/);
-		assert.deepEqual(sent.slice(1), [
-			"🤖 An ordinary reply.",
-			"🤖 An ordinary reply.",
-			"🤖 When should that reminder be? Send the whole request again with a day and time.",
-			"🤖 That time has already passed. Send the whole request again with a later time.",
-			"🤖 I can only set a one-time reminder here. Send it again with one day and time.",
-			"🤖 I can’t answer right now. Try again in a bit.",
-			"🤖 I can’t answer right now. Try again in a bit.",
-		], "a request withdrawn while being read gets no reply");
-
-		const jobs = scheduler.list();
-		assert.equal(jobs.length, 1);
-		const [job] = jobs;
-		assert.equal(job.kind, "message");
-		assert.equal(job.spaceId, "owner");
-		assert.equal(job.name, "Messages reminder: remind Sam to book the table");
-		assert.equal(job.body, `Reminder: remind Sam to book the table\nYou asked in Messages: “${request}” (message 1)`);
-		assert.equal(new Intl.DateTimeFormat("sv-SE", { timeZone: NY, dateStyle: "short", timeStyle: "short" }).format(job.at), tomorrow.replace("T", " "));
-
-		// The same request processed twice adds nothing, including after a restart.
-		const again = { key: job.key!, name: "other", text: "other", at: job.at! + 60_000 };
-		assert.deepEqual(remindOwner(again), { at: job.at });
-		const restarted = new Scheduler(config, { send: async (spaceId, text) => void delivered.push({ spaceId, text }), task: async () => {}, background: async () => {} }, { decider });
-		assert.deepEqual(ownerReminders(restarted, "owner")(again), { at: job.at });
-		assert.equal(restarted.list().length, 1);
-
-		// It fires once, at its time, into the owner's conversation.
-		await restarted.tick(new Date(job.at! - 1000));
-		assert.deepEqual(delivered, []);
-		await restarted.tick(new Date(job.at! + 1000));
-		await sleep(25);
-		assert.deepEqual(delivered, [{ spaceId: "owner", text: job.body }]);
-		assert.deepEqual(restarted.list(), []);
+		await until(async () => parses.at(-1)?.includes("withdrawn topic") === true && (await sent()).length === 14);
+		const jobs = db.prepare("SELECT id, chat, body, at FROM side_reminders ORDER BY id").all();
+		assert.deepEqual(jobs.map(({ id, chat, body }) => ({ id, chat, body })), [
+			{ id: 2, chat: CHAT, body: "Reminder: launch day" },
+			{ id: 8, chat: CHAT, body: "Reminder: call" },
+		]);
+		const time = (at: unknown) => new Intl.DateTimeFormat("sv-SE", { timeZone: NY, dateStyle: "short", timeStyle: "short" }).format(Number(at));
+		assert.deepEqual(jobs.map((job) => time(job.at)), [`${tomorrow} 10:00`, `${tomorrow} 11:00`]);
+		assert.ok(!(await events()).some((event) => event.op === "image" && event.id !== 1), "future and other-chat images are never fetched");
+		assert.deepEqual(parses.filter((text) => text === "Nano tomorrow"), ["Nano tomorrow"], "only the owner in the pending chat can finish it");
+		assert.ok(!parses.some((text) => text.includes("wire money")));
+		assert.deepEqual(decisions.filter((text) => text.startsWith("Reminder:")), [
+			"Reminder: launch day", "Reminder: call", "Reminder: declined topic",
+		]);
+		const confirmations = (await sent()).map((send) => send.text);
+		assert.ok(confirmations.some((text) => /post the reminder here.*10:00/.test(text ?? "")));
+		assert.ok(confirmations.some((text) => /What day/.test(text ?? "")));
+		assert.ok(confirmations.some((text) => /passed/.test(text ?? "")));
+		assert.ok(confirmations.some((text) => /I can’t post a reminder with those details here/.test(text ?? "")));
+		assert.ok(confirmations.some((text) => /I can post the reminder in this chat/.test(text ?? "")));
 	} finally {
-		abort.abort();
+		first.abort();
 		await service;
+	}
+
+	denylist.set(CHAT, false);
+	const attempt = Date.now();
+	t.after(() => delete process.env.NANO_TEST_INDEXED);
+	process.env.NANO_TEST_INDEXED = JSON.stringify([{
+		id: 30, chat_id: 7, is_from_me: true, text: "🤖 Reminder: indexed", created_at: new Date(attempt).toISOString(),
+	}]);
+	const attempted = db.prepare("INSERT INTO side_reminders (id, chat, body, at, due_at, outgoing, attempt_at) VALUES (?, ?, '', ?, ?, ?, ?)");
+	attempted.run(18, CHAT, attempt, attempt, "🤖 Reminder: indexed", attempt);
+	attempted.run(19, CHAT, attempt, attempt, "🤖 Reminder: uncertain", attempt);
+	const second = new AbortController();
+	const restarted = appleMessages({ ...ctx, signal: second.signal });
+	try {
+		assert.equal((await sent()).length, 14);
+		db.prepare("UPDATE side_reminders SET due_at = ? WHERE id = 2").run(Date.now() - 1);
+		await until(async () => (await sent()).length === 15);
+		assert.deepEqual((await sent()).at(-1), { op: "send", chat_guid: CHAT, text: "🤖 Reminder: launch day" });
+		transaction(db, () => controlChat(db, CHAT, "pause"));
+		db.prepare("UPDATE side_reminders SET due_at = ? WHERE id = 8").run(Date.now() - 1);
+		await until(() => db.prepare("SELECT count(*) AS n FROM side_reminders").get()?.n === 0);
+		assert.equal((await sent()).length, 15, "a paused chat receives no reminder, and previously attempted sends are never retried");
+		assert.deepEqual(notices, ["I couldn’t confirm side-chat reminder delivery for Messages message 19."]);
+	} finally {
+		second.abort();
+		await restarted;
 	}
 });
