@@ -1,10 +1,20 @@
 // Browser rules that only apply when the vault owns Chromium.
 
+/** `site` is one saved host, or a list of them for a login that signs in on sibling hosts. */
 export function hostMatchesSite(hostname, site) {
 	const host = String(hostname ?? "").toLowerCase().replace(/\.$/, "");
-	const base = String(site ?? "").toLowerCase().replace(/\.$/, "");
-	if (!host || !base) return false;
-	return host === base || host.endsWith(`.${base}`);
+	if (!host) return false;
+	for (const item of Array.isArray(site) ? site : [site]) {
+		const base = String(item ?? "").toLowerCase().replace(/\.$/, "");
+		if (base && (host === base || host.endsWith(`.${base}`))) return true;
+	}
+	return false;
+}
+
+/** Every host a login may be used on. Entries saved before multi-host support have only `site`. */
+export function loginSites(entry) {
+	const list = Array.isArray(entry?.sites) && entry.sites.length ? entry.sites : [entry?.site];
+	return [...new Set(list.filter(Boolean))];
 }
 
 export function navigationAllowed(raw, { top = false } = {}) {
@@ -65,6 +75,15 @@ export function normalizeSite(input) {
 	if (!site || site.length > 253 || site.includes("..")) throw new Error("site must be a hostname");
 	if (!/^[a-z0-9.-]+$/.test(site)) throw new Error("site must be a hostname");
 	return site;
+}
+
+/** One or more hosts, separated by whitespace or commas. The first is the primary. */
+export function normalizeSites(input) {
+	const parts = String(input ?? "").split(/[\s,]+/).filter(Boolean);
+	if (parts.length > 20) throw new Error("a login can list at most 20 sites");
+	const sites = [...new Set(parts.map(normalizeSite))];
+	if (sites.length === 0) throw new Error("site must be a hostname");
+	return sites;
 }
 
 export function normalizeHostPin(input) {

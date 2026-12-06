@@ -12,7 +12,7 @@ Spending rules are unchanged. A login does not authorize a purchase. The purchas
 ## Signing in to a site
 
 1. `vault list`. Entries are metadata only: name, site, username, whether a one-time code is saved.
-2. If an entry exists for the site, open the site with `browser` and run `browser login <name>`. Optional `--user`, `--password` and `--otp` refs are hints from the latest snapshot. The login only runs when the page's host is the saved site, or a subdomain of it.
+2. If an entry exists for the site, open the site with `browser` and run `browser login <name>`. Optional `--user`, `--password` and `--otp` refs are hints from the latest snapshot. The login only runs when the page's host is one of the entry's saved sites (an entry can list several, for a brand that signs in on sibling hosts), or a subdomain of one. `vault list` shows them comma-separated in `site=`.
 3. Read the result. It says whether the form was submitted, the URL and title, whether a password field is still on the page (the login probably failed), and whether the site asked for a one-time code you do not have.
 4. If there is no entry, or the login fails, run `vault url` (or `vault url --add <site>` to pre-fill the site) and text that address to the owner. Tell them to open it from an allowed local-network or Tailscale device; this machine is deliberately blocked. Then wait. Do not invent a password, and do not type one into the page yourself.
 

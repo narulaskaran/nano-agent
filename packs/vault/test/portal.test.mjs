@@ -114,6 +114,10 @@ test("a saved login is not echoed, and a POST without Origin or CSRF is refused"
 	assert.equal(keyed.body.includes(key), false);
 	assert.match(keyed.body, /•••• 0001|key •••• 0001/);
 	assert.equal(app.data().entries.find((entry) => entry.name === "deepseek").password, password);
+	const family = new URLSearchParams({ csrf: token, name: "family", site: "oldnavy.gap.com\nsecure-oldnavy.gap.com", username: "user@example.com", password: "fixture-password-3" }).toString();
+	const multi = await request(port, { method: "POST", path: "/login/new", headers: { host, cookie, origin: `http://${host}`, "content-type": "application/x-www-form-urlencoded" }, body: family });
+	assert.match(multi.body, /oldnavy\.gap\.com, secure-oldnavy\.gap\.com/);
+	assert.deepEqual(app.data().entries.find((entry) => entry.name === "family").sites, ["oldnavy.gap.com", "secure-oldnavy.gap.com"]);
 });
 
 

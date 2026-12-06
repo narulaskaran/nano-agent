@@ -11,7 +11,7 @@ import { authorizedFetch, httpsTransport, parseFetchArgs } from "./fetch.mjs";
 import { fillLogin } from "./login.mjs";
 import { normalizeIp, parseAllow } from "./net.mjs";
 import { DEFAULT_DOWNLOADS, DEFAULT_PORT, DEFAULT_VAULT_DIR, VAULT_SOCKET } from "./paths.mjs";
-import { evalAllowed, loginUrlAllowed, navigationAllowed, normalizeSite } from "./policy.mjs";
+import { evalAllowed, loginSites, loginUrlAllowed, navigationAllowed, normalizeSite } from "./policy.mjs";
 import { chooseBinds, createPortal } from "./portal.mjs";
 import { handleProviderApi } from "./provider-api.mjs";
 import { providerSecrets } from "./providers.mjs";
@@ -81,7 +81,7 @@ function main() {
 		saveStore(dir, next);
 		data = next;
 	};
-	const sites = () => data.entries.filter((entry) => entry.kind === "login").map((entry) => entry.site);
+	const sites = () => data.entries.filter((entry) => entry.kind === "login").flatMap((entry) => loginSites(entry));
 
 	const browser = createBrowserHost({
 		vault: true,
@@ -232,7 +232,7 @@ function main() {
 function describe(entry) {
 	const pub = publicEntry(entry);
 	if (pub.kind === "login") {
-		return `${pub.name}\tlogin\tsite=${pub.site}\tuser=${pub.username}${pub.totp ? "\t2FA" : ""}\tupdated=${pub.updatedAt}`;
+		return `${pub.name}\tlogin\tsite=${pub.sites.join(",")}\tuser=${pub.username}${pub.totp ? "\t2FA" : ""}\tupdated=${pub.updatedAt}`;
 	}
 	return `${pub.name}\tapi-key\thosts=${pub.hosts.join(",")}\theader=${pub.header}\tkey=••••${pub.keyLast4}\tupdated=${pub.updatedAt}`;
 }
