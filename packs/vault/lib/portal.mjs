@@ -302,7 +302,7 @@ ${section("keys", "API keys", `A secret sent to a service as a request header. T
 
 function row(entry) {
 	const login = entry.kind === "login";
-	const where = login ? esc(entry.site) : esc((entry.hosts ?? []).join(", "));
+	const where = login ? esc((entry.sites ?? [entry.site]).join(", ")) : esc((entry.hosts ?? []).join(", "));
 	const facts = login
 		? `<li>${esc(entry.username)}</li>${entry.totp ? `<li class="ok">2FA saved</li>` : ""}`
 		: `<li class="mono">key •••• ${esc(entry.keyLast4)}</li><li>${esc(entry.header)}</li>`;
@@ -321,7 +321,7 @@ function editPage(entries, name, token) {
 	if (entry.kind === "api-key") {
 		return keyForm(token, { ...entry, hosts: (entry.hosts ?? []).join("\n"), key: "" }, { action: "/key/edit", editing: true });
 	}
-	return loginForm(token, { ...entry, password: "", totp: "" }, { action: "/edit", editing: true });
+	return loginForm(token, { ...entry, site: (entry.sites ?? [entry.site]).join("\n"), password: "", totp: "" }, { action: "/edit", editing: true });
 }
 
 function deletePage(entries, name, token) {
@@ -352,7 +352,7 @@ function loginForm(token, values, { action = "/login/new", editing = false } = {
 ${csrf(token)}
 <section class="card panel"><h2>Account</h2>
 ${field("Name", "name", values.name, { locked: editing, placeholder: "deepseek-web", hint: editing ? "" : "A short label you and Nano use to find this login." })}
-${field("Site", "site", values.site, { placeholder: "platform.deepseek.com", hint: "Use the exact hostname where you sign in. Nano only signs in on this site." })}
+<div class="field"><label for="f-site">Sites</label><textarea id="f-site" name="site" aria-describedby="h-site" autocapitalize="none" spellcheck="false" placeholder="platform.deepseek.com">${esc(values.site ?? "")}</textarea><p class="hint" id="h-site">One hostname per line. Use the exact hostnames where you sign in; add a line for each sibling host if the brand signs in on more than one. Nano only signs in on these sites and their subdomains.</p></div>
 ${field("Username", "username", values.username, { hint: "Usually your email address." })}
 ${field("Password", "password", "", { type: "password", autocomplete: "new-password" })}
 </section>

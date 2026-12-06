@@ -1,46 +1,48 @@
 // Fill a saved login inside the vault process. The password, seed and current
 // code never leave this function's return value; the caller redacts as well.
 
+import { loginSites } from "./policy.mjs";
 import { totpCode } from "./totp.mjs";
 
 const USER_SELECTORS = ['input[autocomplete="username"]:visible', 'input[autocomplete="email"]:visible', 'input[type="email"]:visible'];
 
 export async function fillLogin({ page, entry, hints = {}, allow, mark, settle, target }) {
-	if (!allow(page.url(), entry.site)) throw new Error("refusing to log in: this page is not the saved site");
+	const site = loginSites(entry);
+	if (!allow(page.url(), site)) throw new Error("refusing to log in: this page is not the saved site");
 	const locate = (ref) => (target ? target(ref) : page.locator(ref).first());
 	let submitted = false;
 	let otpRequested = false;
 	let otpFilled = false;
 	try {
-		let password = hints.password ? await hinted(page, locate(hints.password), "password", entry.site, allow) : await findPassword(page, entry.site, allow);
+		let password = hints.password ? await hinted(page, locate(hints.password), "password", site, allow) : await findPassword(page, site, allow);
 		if (!password) {
-			const user = hints.user ? await hinted(page, locate(hints.user), "user", entry.site, allow) : await findUsername(page, entry.site, allow, null);
+			const user = hints.user ? await hinted(page, locate(hints.user), "user", site, allow) : await findUsername(page, site, allow, null);
 			if (!user) throw new Error("no username or password field found");
 			await user.locator.fill(entry.username);
 			await submit(user.frame);
 			submitted = true;
 			await settle();
-			password = await waitForPassword(page, entry.site, allow);
+			password = await waitForPassword(page, site, allow);
 			if (!password) {
 				return await report(page, { submitted: true, passwordLeft: false, otpRequested: false, otpFilled: false, note: "username submitted; no password field appeared" });
 			}
 		}
-		const user = hints.user ? await hinted(page, locate(hints.user), "user", entry.site, allow) : await findUsername(page, entry.site, allow, password);
+		const user = hints.user ? await hinted(page, locate(hints.user), "user", site, allow) : await findUsername(page, site, allow, password);
 		if (user) await user.locator.fill(entry.username).catch(() => {});
-		stillOnSite(page, password.frame, entry.site, allow);
+		stillOnSite(page, password.frame, site, allow);
 		await password.locator.fill(entry.password);
 		await mark(password.locator);
 		await submit(password.frame);
 		submitted = true;
 		await settle();
-		const otp = hints.otp ? await hinted(page, locate(hints.otp), "otp", entry.site, allow) : await findOtp(page, entry.site, allow);
+		const otp = hints.otp ? await hinted(page, locate(hints.otp), "otp", site, allow) : await findOtp(page, site, allow);
 		if (otp) {
 			otpRequested = true;
 			if (!entry.totp) {
 				return await report(page, { submitted, passwordLeft: await passwordVisible(page), otpRequested, otpFilled, note: "verification code required; no authenticator seed saved. For email verification, use the configured inbox to retrieve a fresh code" });
 			}
 			const code = totpCode(entry.totp);
-			stillOnSite(page, otp.frame, entry.site, allow);
+			stillOnSite(page, otp.frame, site, allow);
 			await otp.locator.fill(code);
 			await mark(otp.locator);
 			await submit(otp.frame);

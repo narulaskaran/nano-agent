@@ -3,7 +3,7 @@
 
 import { chmodSync, closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { checkName, normalizeHostPin, normalizeSite } from "./policy.mjs";
+import { checkName, loginSites, normalizeHostPin, normalizeSites } from "./policy.mjs";
 import { normalizeTotp, parseSecret } from "./totp.mjs";
 
 export function assertVaultDir(dir) {
@@ -86,7 +86,7 @@ function stamp(entry) {
 export function publicEntry(entry) {
 	const base = { name: entry.name, kind: entry.kind, updatedAt: entry.updatedAt };
 	if (entry.kind === "login") {
-		return { ...base, site: entry.site, username: entry.username, totp: Boolean(entry.totp) };
+		return { ...base, site: entry.site, sites: loginSites(entry), username: entry.username, totp: Boolean(entry.totp) };
 	}
 	return {
 		...base,
@@ -99,7 +99,7 @@ export function publicEntry(entry) {
 
 export function upsertLogin(data, input) {
 	const name = checkName(input.name);
-	const site = normalizeSite(input.site);
+	const sites = normalizeSites(input.sites ?? input.site);
 	const username = String(input.username ?? "");
 	if (!username || username.length > 200) throw new Error("username is missing");
 	const existing = data.entries.find((entry) => entry.name === name);
@@ -110,7 +110,7 @@ export function upsertLogin(data, input) {
 	let totp = existing?.totp ?? null;
 	if (input.removeTotp) totp = null;
 	if (input.totp) totp = normalizeTotp(parseSecret(input.totp));
-	const entry = stamp({ name, kind: "login", site, username, password, totp });
+	const entry = stamp({ name, kind: "login", site: sites[0], sites, username, password, totp });
 	return replace(data, entry);
 }
 

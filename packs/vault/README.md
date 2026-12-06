@@ -18,7 +18,7 @@ Honest leftovers:
 
 - The store is not encrypted; the directory mode and user id are the boundary. Root or `nano-vault` can read it.
 - The portal trusts every device in the allowed networks except this machine (the tailnet by default). There is no passphrase. A hostile device there can add, replace or delete entries, but not read a secret back.
-- The saved site is trusted with the password. If its page script is compromised, it can re-encode the password past redaction. Save the most specific host you can (`platform.example.com`, not `example.com`).
+- The saved site is trusted with the password. If its page script is compromised, it can re-encode the password past redaction. List only the hosts you need, and save the most specific host you can (`platform.example.com`, not `example.com`).
 - Logins are typed only on the saved host over https on the default port. API keys are sent only to the saved hosts on port 443.
 - The default portal address is IPv4. An IPv6 tailnet address needs `NANO_VAULT_BIND` and `NANO_VAULT_ALLOW`.
 
@@ -60,7 +60,7 @@ browser login <name> [--user ref] [--password ref] [--otp ref]
 
 `vault fetch` sends the key only as the header saved with it (default `Authorization: Bearer <key>`), and only to a saved host or, for a `*.` pin, its subdomains. It refuses redirects off that set, and refuses names that resolve to private addresses unless the pin is that literal address.
 
-`browser login` runs only when the top-level page and the password frame are `https` on the saved site or a subdomain. `deepseek.com.evil.example` does not match `deepseek.com`.
+`browser login` runs only when the top-level page and the password frame are `https` on one of the login's saved sites or a subdomain. A login may list several sites (one per line in the portal) for a brand that signs in on sibling hosts, such as `oldnavy.gap.com` and `secure-oldnavy.gap.com`; entries saved with a single `site` keep working unchanged. `deepseek.com.evil.example` does not match `deepseek.com`.
 
 ## Settings
 
