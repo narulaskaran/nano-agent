@@ -28,31 +28,48 @@ const idleMinutes = Number(process.env.NANO_BROWSER_IDLE_MINUTES?.trim() || 15);
 if (!Number.isFinite(idleMinutes) || idleMinutes < 0) throw new Error("NANO_BROWSER_IDLE_MINUTES must be zero or a positive number");
 const IDLE_MS = idleMinutes * 60_000; // Zero disables automatic closing; explicit close still works.
 const MAX_OUTPUT = 15_000;
+const DEFAULT_SNAP_MAX = 6000;
+const DEFAULT_NAV_SETTLE_MS = 1500;
+const DEFAULT_ACT_SETTLE_MS = 800;
+const BOOLEAN_FLAGS = ["full", "force", "slow", "submit", "verify-digits", "all", "clear", "snap"];
+const SNAP_COMMANDS = new Set(["open", "click", "type", "select", "check", "uncheck", "press", "scroll", "wait", "back", "forward", "reload", "login", "batch"]);
+export const BATCH_ALLOWED = new Set(["open", "click", "type", "insert", "press", "select", "check", "uncheck", "scroll", "wait", "login", "snapshot", "text"]);
 
 const HELP = `browser: headless Chromium with a persistent profile (${PROFILE})
 
 Pages
-  open <url>                     go to a URL in the current tab
-  snapshot [-i] [--max N] [ref]  accessibility tree with refs (e5, f1e3 = inside an iframe); -i: interactive only
+  open <url> [--settle ms] [--snap] [--snap-max N]   go to a URL in the current tab
+  snapshot [-i] [--max N] [--grep text] [ref]        accessibility tree with refs (e5, f1e3 = inside an iframe);
+                                                     -i: interactive only; --grep: keep matching lines + context
   text [--max N] [ref]           visible text of the page or one element
   screenshot [path] [--full] [--ref R]   PNG (default under ${SHOTS}); prints the path
   frames                         list frames (iframes) with their URLs
   tabs | tab <n> | tab new [url] | tab close [n]
-  back | forward | reload
-  wait <ms> | wait <text> | wait --url <part> | wait --gone <text>
+  back | forward | reload        accepts [--settle ms] [--snap] [--snap-max N]
+  wait <ms> | wait <text> | wait --url <part> | wait --gone <text>   accepts [--snap] [--snap-max N]
 
 Acting (targets are refs from the latest snapshot, or Playwright selectors such as "text=Pay" or "#email")
-  click <target> [--force]
-  type <target> <text> [--slow] [--submit] [--verify-digits]   replace the field's content; --slow types key by key
+  click <target> [--force] [--settle ms] [--snap] [--snap-max N]
+  type <target> <text> [--slow] [--submit] [--verify-digits] [--settle ms] [--snap] [--snap-max N]
+                                 replace the field's content; --slow types key by key
   insert <text>                  insert text into the focused element as trusted input (CDP Input.insertText)
-  press <key>                    Enter, Tab, Escape, ArrowDown, ...
-  select <target> <value>...     choose option(s) by value or label
-  check <target> | uncheck <target>
-  scroll [down|up|top|bottom|<target>]
+  press <key> [--settle ms] [--snap] [--snap-max N]  Enter, Tab, Escape, ArrowDown, ...
+  select <target> <value>... [--snap] [--snap-max N] choose option(s) by value or label
+  check <target> | uncheck <target>                  accepts [--snap] [--snap-max N]
+  scroll [down|up|top|bottom|<target>] [--snap] [--snap-max N]
+  batch <json|-> [--spend-request <lsrq_...>] [--snap] [--snap-max N]
+                                 run a JSON array of command argv arrays in sequence (use "-" to read stdin);
+                                 stops on first error. Allowed: open, click, type, insert, press, select,
+                                 check, uncheck, scroll, wait, login, snapshot, text
   eval <js> [--frame <n|url part>]   evaluate a JS expression in the page or a frame
 
+Options
+  --snap                         append a compact interactive snapshot (-i) separated by "\\n--- snapshot ---\\n"
+  --snap-max <N>                 character cap for --snap output (default ${DEFAULT_SNAP_MAX})
+  --settle <ms>                  override post-action networkidle wait (default ${DEFAULT_NAV_SETTLE_MS}ms nav, ${DEFAULT_ACT_SETTLE_MS}ms action)
+
 Payments
-  --spend-request <lsrq_...>     with type, insert, select and webmcp call: fill {{card.number}} {{card.exp}} (MM/YY)
+  --spend-request <lsrq_...>     with type, insert, select, batch and webmcp call: fill {{card.number}} {{card.exp}} (MM/YY)
                                  {{card.exp_month}} {{card.exp_year}} {{card.exp_yy}} {{card.cvc}} {{card.name}}
                                  {{card.line1}} {{card.line2}} {{card.city}} {{card.state}} {{card.postal_code}}
                                  {{card.country}} from the approved Link spend request, never printed
@@ -204,13 +221,160 @@ export function parseArgs(argv, booleans = []) {
 }
 
 const INTERACTIVE = /^\s*-\s*(button|link|textbox|searchbox|combobox|checkbox|radio|option|menuitem\w*|tab|switch|slider|spinbutton|listbox|heading|iframe)\b/;
+const HEADING_LINE = /^\s*-\s*heading\b/;
+const NOISE_ATTR = /\s*\[cursor=pointer\]/g;
 
-/** Keep interactive elements, headings and iframe markers from an AI-mode aria snapshot. */
+/** Keep interactive elements, headings and iframe markers from an AI-mode aria snapshot, trimming noisy metadata. */
 export function interactiveOnly(snapshot) {
 	return snapshot
 		.split("\n")
 		.filter((line) => INTERACTIVE.test(line))
+		.map((line) => line.replace(NOISE_ATTR, ""))
 		.join("\n");
+}
+
+/** Case-insensitive snapshot filter keeping matching lines plus their ancestor, heading and iframe context. */
+export function grepSnapshot(snapshot, query) {
+	const needle = String(query ?? "").trim().toLowerCase();
+	if (!needle) return snapshot;
+	const lines = snapshot.split("\n");
+	const indents = lines.map((line) => /^(\s*)/.exec(line)?.[1].length ?? 0);
+	const keep = new Set();
+	for (let i = 0; i < lines.length; i++) {
+		if (!lines[i].toLowerCase().includes(needle)) continue;
+		keep.add(i);
+		let curIndent = indents[i];
+		let foundHeadingAtLevel = HEADING_LINE.test(lines[i]);
+		for (let j = i - 1; j >= 0; j--) {
+			const line = lines[j];
+			if (!line.trim()) continue;
+			const ind = indents[j];
+			if (ind < curIndent) {
+				keep.add(j);
+				curIndent = ind;
+				foundHeadingAtLevel = HEADING_LINE.test(line);
+			} else if (ind === curIndent && !foundHeadingAtLevel && HEADING_LINE.test(line)) {
+				keep.add(j);
+				foundHeadingAtLevel = true;
+			}
+			if (curIndent === 0 && foundHeadingAtLevel) break;
+		}
+	}
+	const matched = lines.filter((_, i) => keep.has(i));
+	return matched.length ? matched.join("\n") : `[no snapshot lines matched "${String(query).trim()}"]`;
+}
+
+export function settleMs(flags, fallback) {
+	if (flags?.settle === undefined || flags?.settle === true) return fallback;
+	const value = Number(flags.settle);
+	if (!Number.isFinite(value) || value < 0) throw new Error("--settle must be a non-negative number of milliseconds");
+	return Math.min(value, 60_000);
+}
+
+export function formatAutoSnapshot(output, snapshot) {
+	return `${output}\n--- snapshot ---\n${snapshot}`;
+}
+
+/** Parse and validate a `browser batch` JSON array of command argv arrays. */
+export function parseBatchSteps(raw) {
+	if (typeof raw !== "string" || !raw.trim()) throw new Error("usage: browser batch '<json>' | browser batch -");
+	let parsed;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		throw new Error("batch expects a valid JSON array of command arrays");
+	}
+	if (!Array.isArray(parsed) || parsed.length === 0) throw new Error("batch expects a non-empty JSON array of command arrays");
+	return parsed.map((step, index) => {
+		if (!Array.isArray(step) || step.length === 0) throw new Error(`batch step ${index}: each step must be a non-empty array`);
+		const [cmd, ...args] = step;
+		if (typeof cmd !== "string" || !cmd) throw new Error(`batch step ${index}: command name must be a non-empty string`);
+		if (!BATCH_ALLOWED.has(cmd)) {
+			throw new Error(`batch step ${index}: command "${cmd}" is not allowed in batch (allowed: ${[...BATCH_ALLOWED].join(", ")})`);
+		}
+		const normalized = args.map((arg) => {
+			if (typeof arg !== "string" && typeof arg !== "number") {
+				throw new Error(`batch step ${index}: arguments must be strings or numbers`);
+			}
+			return String(arg);
+		});
+		return [cmd, ...normalized];
+	});
+}
+
+function findBatchPayloadIndex(rest) {
+	for (let i = 0; i < rest.length; i++) {
+		const arg = rest[i];
+		if (arg === "-i") continue;
+		if (arg.startsWith("--")) {
+			const name = arg.slice(2);
+			if (!BOOLEAN_FLAGS.includes(name)) i++;
+			continue;
+		}
+		return i;
+	}
+	return -1;
+}
+
+/** Replace a positional "-" in `batch` argv with the JSON payload read from stdin. */
+export function resolveBatchStdin(argv, stdinText) {
+	if (argv[0] !== "batch") return argv;
+	const idx = findBatchPayloadIndex(argv.slice(1));
+	if (idx < 0 || argv[idx + 1] !== "-") return argv;
+	const next = [...argv];
+	next[idx + 1] = stdinText;
+	return next;
+}
+
+/** Determine whether a command needs a Link card or Link Pay Token resolved in the client process. */
+export function resolveCardRequirement(argv) {
+	const [command, ...rest] = argv;
+	const { positional, flags } = parseArgs(rest, BOOLEAN_FLAGS);
+	if (command === "lpt" && positional[0] === "fill") return { kind: "lpt", id: positional[1] };
+	if (command === "batch") {
+		const raw = positional[0] ?? "";
+		let steps = null;
+		try {
+			steps = parseBatchSteps(raw);
+		} catch {
+			// Invalid JSON/steps will be reported by batch execution; still check raw text for placeholders.
+		}
+		const needed = steps ? steps.some((step) => hasPlaceholders(step.slice(1).join(" "))) : hasPlaceholders(raw);
+		if (!needed) return undefined;
+		const ids = new Set();
+		if (typeof flags["spend-request"] === "string" && flags["spend-request"]) ids.add(flags["spend-request"]);
+		for (const step of steps ?? []) {
+			const stepFlags = parseArgs(step.slice(1), BOOLEAN_FLAGS).flags;
+			if (typeof stepFlags["spend-request"] === "string" && stepFlags["spend-request"]) ids.add(stepFlags["spend-request"]);
+		}
+		if (ids.size > 1) throw new Error("batch supports at most one --spend-request id per batch");
+		return { kind: "card", id: [...ids][0] };
+	}
+	if (!hasPlaceholders(positional.join(" "))) return undefined;
+	return { kind: "card", id: flags["spend-request"] };
+}
+
+/** Run validated batch steps sequentially; stop on the first error and report prior completed steps. */
+export async function runBatchSteps(steps, executeStep) {
+	const completed = [];
+	for (let i = 0; i < steps.length; i++) {
+		const step = steps[i];
+		try {
+			const output = String((await executeStep(step, i)) ?? "");
+			completed.push({ index: i, output, summary: output.split("\n")[0].slice(0, 120) });
+		} catch (error) {
+			const reason = String(error?.message ?? error).split("\n")[0];
+			const head = `batch failed at step ${i} (${step[0]}): ${reason}`;
+			if (completed.length === 0) throw new Error(`${head}\ncompleted: none`);
+			if (completed.length <= 4) {
+				const lines = completed.map((c) => `[${c.index}] ${c.summary}`).join("\n");
+				throw new Error(`${head}\ncompleted:\n${lines}`);
+			}
+			const compact = completed.map((c) => `[${c.index}] ${c.summary}`).join("; ");
+			throw new Error(`${head}\ncompleted (${completed.length}): ${compact}`);
+		}
+	}
+	return completed.map((c) => `[${c.index}] ${c.output}`).join("\n");
 }
 
 const PAYMENT_URL = /pay|order|checkout|charge|card|3ds|3d-secure|confirm|transaction|top_?up|recharge|purchase|billing|invoice|intent|graphql/i;
@@ -327,11 +491,16 @@ async function retrieveLinkPayToken(id) {
 
 /** Resolve Link card data in this process. The returned object is never printed. */
 async function cardSideChannel(argv) {
-	const [command, ...rest] = argv;
-	const { positional, flags } = parseArgs(rest, ["full", "force", "slow", "submit", "verify-digits"]);
-	if (command === "lpt" && positional[0] === "fill") return { token: await retrieveLinkPayToken(positional[1]) };
-	if (!hasPlaceholders(positional.join(" "))) return undefined;
-	return { fields: await retrieveCardFields(flags["spend-request"]) };
+	const req = resolveCardRequirement(argv);
+	if (!req) return undefined;
+	if (req.kind === "lpt") return { token: await retrieveLinkPayToken(req.id) };
+	return { fields: await retrieveCardFields(req.id) };
+}
+
+async function readStdin() {
+	const chunks = [];
+	for await (const chunk of process.stdin) chunks.push(chunk);
+	return Buffer.concat(chunks).toString("utf8");
 }
 
 function clientShotPath(argv) {
@@ -382,8 +551,12 @@ async function client(argv) {
 	const command = argv[0];
 	const vault = vaultControlled();
 	if (!command || command === "help" || command === "--help" || command === "-h") {
-		console.log(vault ? `${HELP}\n  login <name> [--user ref] [--password ref] [--otp ref]\n                                 fill the saved vault login for this site` : HELP);
+		console.log(vault ? `${HELP}\n  login <name> [--user ref] [--password ref] [--otp ref] [--snap] [--snap-max N]\n                                 fill the saved vault login for this site` : HELP);
 		return 0;
+	}
+	if (command === "batch") {
+		const idx = findBatchPayloadIndex(argv.slice(1));
+		if (idx >= 0 && argv[idx + 1] === "-") argv = resolveBatchStdin(argv, await readStdin());
 	}
 	if (!(await alive())) {
 		if (command === "close") {
@@ -617,10 +790,18 @@ export function createBrowserHost(options = {}) {
 		return page;
 	}
 
-	async function settle(p, ms = 4000) {
+	async function settle(p, ms = DEFAULT_NAV_SETTLE_MS) {
 		await p.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
-		await p.waitForLoadState("networkidle", { timeout: ms }).catch(() => {});
+		if (ms > 0) await p.waitForLoadState("networkidle", { timeout: ms }).catch(() => {});
 	}
+
+	async function compactSnapshot(p, max = DEFAULT_SNAP_MAX) {
+		const raw = await p.ariaSnapshot({ mode: "ai" });
+		const limit = Number(max) > 0 ? Number(max) : DEFAULT_SNAP_MAX;
+		return `${await p.title().catch(() => "")} | ${p.url()}\n${cap(scrub(interactiveOnly(raw)), limit)}`;
+	}
+
+	const requestCardCache = new Map();
 
 	function target(p, ref) {
 		if (!ref) throw new Error("missing target (a ref like e5 from `browser snapshot`, or a selector)");
@@ -647,7 +828,13 @@ export function createBrowserHost(options = {}) {
 			fields = requestCard?.fields;
 			if (!fields) throw new Error("{{card.*}} placeholders need --spend-request <lsrq_...>");
 		} else {
-			fields = await retrieveCardFields(flags["spend-request"]);
+			const id = flags["spend-request"];
+			if (id && requestCardCache.has(id)) {
+				fields = requestCardCache.get(id);
+			} else {
+				fields = await retrieveCardFields(id);
+				if (id) requestCardCache.set(id, fields);
+			}
 		}
 		secrets.add(fields.number);
 		secrets.add(String(fields.number).replace(/(\d{4})(?=\d)/g, "$1 "));
@@ -791,22 +978,24 @@ export function createBrowserHost(options = {}) {
 			return "browser closed";
 		},
 
-		async open({ positional }) {
+		async open({ positional, flags }) {
 			let url = positional[0];
 			if (!url) throw new Error("usage: browser open <url>");
 			if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
 			guardOpen(url);
 			const p = await current();
 			const response = await p.goto(url, { waitUntil: "domcontentloaded" });
-			await settle(p);
+			await settle(p, settleMs(flags, DEFAULT_NAV_SETTLE_MS));
 			return `${response ? `HTTP ${response.status()} ` : ""}${await p.title().catch(() => "")}\n${p.url()}`;
 		},
 
 		async snapshot({ positional, flags }) {
 			const p = await current();
 			const raw = positional[0] ? await target(p, positional[0]).ariaSnapshot({ mode: "ai" }) : await p.ariaSnapshot({ mode: "ai" });
-			const body = flags.interactive ? interactiveOnly(raw) : raw;
-			return `${await p.title().catch(() => "")} | ${p.url()}\n${cap(scrub(body), Number(flags.max) || MAX_OUTPUT)}`;
+			const filtered = flags.interactive ? interactiveOnly(raw) : raw;
+			const scrubbed = scrub(filtered);
+			const body = typeof flags.grep === "string" && flags.grep ? grepSnapshot(scrubbed, flags.grep) : scrubbed;
+			return `${await p.title().catch(() => "")} | ${p.url()}\n${cap(body, Number(flags.max) || MAX_OUTPUT)}`;
 		},
 
 		async text({ positional, flags }) {
@@ -873,24 +1062,24 @@ export function createBrowserHost(options = {}) {
 			return `${await chosen.title().catch(() => "")} ${chosen.url()}`;
 		},
 
-		async back() {
+		async back({ flags }) {
 			const p = await current();
 			await p.goBack();
-			await settle(p);
+			await settle(p, settleMs(flags, DEFAULT_NAV_SETTLE_MS));
 			return p.url();
 		},
 
-		async forward() {
+		async forward({ flags }) {
 			const p = await current();
 			await p.goForward();
-			await settle(p);
+			await settle(p, settleMs(flags, DEFAULT_NAV_SETTLE_MS));
 			return p.url();
 		},
 
-		async reload() {
+		async reload({ flags }) {
 			const p = await current();
 			await p.reload();
-			await settle(p);
+			await settle(p, settleMs(flags, DEFAULT_NAV_SETTLE_MS));
 			return p.url();
 		},
 
@@ -908,7 +1097,7 @@ export function createBrowserHost(options = {}) {
 		async click({ positional, flags }) {
 			const p = await current();
 			await target(p, positional[0]).click({ force: Boolean(flags.force) });
-			await settle(p, 3000);
+			await settle(p, settleMs(flags, DEFAULT_ACT_SETTLE_MS));
 			return `clicked ${positional[0]} | ${await p.title().catch(() => "")} ${p.url()}`;
 		},
 
@@ -935,7 +1124,7 @@ export function createBrowserHost(options = {}) {
 			}
 			if (flags.submit) {
 				await field.press("Enter");
-				await settle(p, 3000);
+				await settle(p, settleMs(flags, DEFAULT_ACT_SETTLE_MS));
 			}
 			return `typed into ${ref}${secret ? " (card data from the spend request)" : ""}`;
 		},
@@ -948,10 +1137,10 @@ export function createBrowserHost(options = {}) {
 			return `inserted ${secret ? "card data" : `${value.length} chars`} into the focused element`;
 		},
 
-		async press({ positional }) {
+		async press({ positional, flags }) {
 			const p = await current();
 			await p.keyboard.press(positional[0] ?? "Enter");
-			await settle(p, 2000);
+			await settle(p, settleMs(flags, DEFAULT_ACT_SETTLE_MS));
 			return `pressed ${positional[0] ?? "Enter"}`;
 		},
 
@@ -1006,12 +1195,27 @@ export function createBrowserHost(options = {}) {
 			return options.login({
 				page: p,
 				args: parsed,
-				settle: () => settle(p),
+				settle: () => settle(p, settleMs(parsed.flags, DEFAULT_NAV_SETTLE_MS)),
 				target: (ref) => target(p, ref),
 				mark: async (locator) => {
 					await locator.evaluate((el) => el.setAttribute("data-vault-secret", "1")).catch(() => {});
 					rememberSecretField(p, locator);
 				},
+			});
+		},
+
+		async batch({ positional, flags }, cwd) {
+			const steps = parseBatchSteps(positional[0]);
+			const outerSpendRequest = typeof flags["spend-request"] === "string" && flags["spend-request"] ? flags["spend-request"] : undefined;
+			return runBatchSteps(steps, async ([stepCmd, ...stepRest]) => {
+				const stepParsed = parseArgs(stepRest, BOOLEAN_FLAGS);
+				if (outerSpendRequest && !stepParsed.flags["spend-request"]) stepParsed.flags["spend-request"] = outerSpendRequest;
+				const result = await commands[stepCmd](stepParsed, cwd);
+				const text = String(result ?? "");
+				if (SNAP_COMMANDS.has(stepCmd) && stepParsed.flags.snap) {
+					return formatAutoSnapshot(text, await compactSnapshot(await current(), stepParsed.flags["snap-max"]));
+				}
+				return text;
 			});
 		},
 
@@ -1090,8 +1294,6 @@ export function createBrowserHost(options = {}) {
 		},
 	};
 
-	const booleans = ["full", "force", "slow", "submit", "verify-digits", "all", "clear"];
-
 	function absorbCard(card) {
 		if (!card) return;
 		if (typeof card.token === "string") secrets.add(card.token);
@@ -1102,14 +1304,22 @@ export function createBrowserHost(options = {}) {
 		if (vault) clearTimeout(idle);
 		try {
 			requestCard = request.card ?? null;
+			requestCardCache.clear();
 			absorbCard(request.card);
 			const [name, ...rest] = request.argv ?? [];
 			const handler = Object.hasOwn(commands, name) ? commands[name] : undefined;
 			if (!handler) throw new Error(`unknown command "${name}"; run \`browser help\``);
-			const result = await handler(parseArgs(rest, booleans), request.cwd || process.cwd());
+			const parsed = parseArgs(rest, BOOLEAN_FLAGS);
+			const result = await handler(parsed, request.cwd || process.cwd());
 			if (result && typeof result === "object" && result.png) return { text: out(result.text ?? ""), png: result.png };
-			return { text: out(String(result ?? "")) };
+			let text = String(result ?? "");
+			if (SNAP_COMMANDS.has(name) && parsed.flags.snap) {
+				text = formatAutoSnapshot(text, await compactSnapshot(await current(), parsed.flags["snap-max"]));
+			}
+			return { text: out(text) };
 		} finally {
+			requestCard = null;
+			requestCardCache.clear();
 			if (vault && IDLE_MS > 0) idle = setTimeout(() => void context?.close().catch(() => {}), IDLE_MS);
 		}
 	}

@@ -270,17 +270,25 @@ test("a text sent while the model is still writing a tool call lets that tool ru
 test("a text sent while Pi waits to retry a failed model call cancels the retry; one reply answers both", async () => {
 	const nano = await scriptedConversation({ packs: "core" });
 	const seen: string[] = [];
+	let onFirstError = () => {};
+	const firstErrorReturned = new Promise<void>((resolve) => (onFirstError = resolve));
 	nano.script([
-		() => fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 overloaded, please retry" }),
+		() => {
+			onFirstError();
+			return fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 overloaded, please retry" });
+		},
 		(context) => {
 			seen.push(userTexts(context));
 			return fauxAssistantMessage(fauxText("Booked for 8."));
 		},
 	]);
 	nano.say("book for 7");
-	assert.match(await nano.next(), /overloaded/, "the failed call is reported as before");
+	await firstErrorReturned;
+	// Wait until Pi enters its retry backoff without spamming an intermediate error message.
+	const inner = nano.conversation as unknown as { session?: { isRetrying?: boolean }; pending: unknown[]; flushOwner: () => void };
+	for (let i = 0; i < 100 && !inner.session?.isRetrying; i++) await wait(20);
+	assert.equal(inner.session?.isRetrying, true, "Pi entered the retry wait");
 	// Straight in, without the burst window, so it surely lands while Pi waits to retry.
-	const inner = nano.conversation as unknown as { pending: unknown[]; flushOwner: () => void };
 	inner.pending.push({ spaceId: "stdin", senderId: "stdin", messageId: "m2", text: "actually 8", files: [] });
 	inner.flushOwner();
 	assert.equal(await nano.next(), "Booked for 8.");

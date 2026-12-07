@@ -10,10 +10,18 @@ description: Drive a real headless Chromium from the shell with the `browser` co
 Prefer `web_fetch` or `curl` for plain reading and for sites with a JSON API. Use the browser when a page needs JavaScript, a login, or form input.
 
 ## The loop
-1. `browser open <url>` prints status, title and final URL.
-2. `browser snapshot -i` lists the interactive elements with refs: `e12` on the page, `f1e3` inside an iframe. Plain `browser snapshot` shows all content; `browser text` gives readable text.
-3. Act on refs: `browser click e12`, `browser type e7 "Jane Doe"`, `browser select e9 "Express"`, `browser check e4`, `browser press Enter`.
-4. Snapshot again after anything that changes the page. Refs are only valid for the latest snapshot.
+Minimize turns and context bloat by combining actions with `--snap` and `batch`:
+1. `browser open <url> --snap` prints status, title, final URL, and appends a compact interactive snapshot (`-i`, capped at 6000 chars by default; adjust with `--snap-max <N>`). Refs look like `e12` on the page and `f1e3` inside an iframe.
+2. Act on refs and pass `--snap` whenever the action changes the page (`click`, `login`, `scroll`, `wait`, `type`, `select`, `check`, `uncheck`, `press`, `back`, `forward`, `reload`), instead of making a separate `browser snapshot -i` call on the next turn:
+   - `browser click e12 --snap`
+   - `browser login <name> --snap`
+   - `browser scroll down --snap`
+   - `browser wait "Order confirmed" --snap`
+3. Whenever filling multiple form fields or running a predictable type/select/check/click sequence, send them in one turn with `browser batch`:
+   - `browser batch '[["type","e5","Jane"],["type","e6","Doe"],["select","e7","CA"],["click","e8"]]' --snap`
+   - Pass `-` to read the JSON array from stdin if shell quoting is awkward, and `--spend-request <lsrq_...>` when steps contain `{{card.*}}` placeholders. `batch` stops on the first error and reports which step failed plus prior completed steps.
+4. On large pages, keep snapshots tight: use `browser snapshot -i --max 6000` or `browser snapshot -i --grep <term>` (case-insensitive filter that preserves parent/heading/iframe context). Use plain `browser snapshot` or `browser text` only when you need non-interactive content.
+5. Refs are only valid for the latest snapshot. If a slow SPA needs more time to settle after navigation or a click, pass `--settle <ms>` (default 1500ms nav, 800ms action).
 
 Targets can also be Playwright selectors: `"text=Add to cart"`, `"#email"`, `"role=button[name='Pay']"`.
 

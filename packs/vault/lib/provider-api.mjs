@@ -36,6 +36,8 @@ export function scrubProviderText(body, contentType, scrub) {
 	}
 }
 
+const RETRYABLE_UPSTREAM_STATUSES = new Set([408, 429, 503, 504]);
+
 // Available only on the agent's Unix socket. No settings mutation endpoints.
 export async function handleProviderApi(req, res, { read, scrub }) {
 	if (req.url === "/providers/config" && req.method === "GET") {
@@ -70,7 +72,8 @@ export async function handleProviderApi(req, res, { read, scrub }) {
 		res.writeHead(200, { "content-type": result.contentType, "cache-control": "no-store" });
 		res.end(body);
 	} catch (error) {
-		res.writeHead(502, { "content-type": "application/json", "cache-control": "no-store" });
+		const status = RETRYABLE_UPSTREAM_STATUSES.has(error?.status) ? error.status : 502;
+		res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
 		res.end(JSON.stringify({ error: { message: scrub(error.message ?? "Provider request failed.") } }));
 	}
 }

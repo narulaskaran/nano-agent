@@ -369,7 +369,10 @@ export async function runRole(data, role, payload, request = providerRequest, { 
 	// Auth/configuration errors do not silently send content to a different provider.
 	if ((!response || response.status === 429 || response.status >= 500) && route.fallback) response = await attempt(route.fallback);
 	if (!response) throw new Error("Provider request failed.");
-	if (response.status < 200 || response.status >= 300)
-		throw new Error(`Provider returned HTTP ${response.status}. Check its settings and model ID.`);
+	if (response.status < 200 || response.status >= 300) {
+		const error = new Error(`Provider returned HTTP ${response.status}. Check its settings and model ID.`);
+		error.status = response.status;
+		throw error;
+	}
 	return response;
 }
