@@ -403,3 +403,77 @@ test("an OpenRouter decision connection always gets ZDR, with or without the dec
 		assert.equal(body.model, "fixture/decider");
 	}
 });
+
+test("runRole preserves upstream HTTP status and handleProviderApi forwards retryable statuses", async (t) => {
+	const data = configured();
+	for (const code of [401, 408, 429, 500, 503, 504]) {
+		await assert.rejects(
+			runRole(data, "main", { messages: [] }, async () => ({ status: code, contentType: "application/json", body: Buffer.from("{}") })),
+			(error) => {
+				assert.equal(error.status, code);
+				assert.match(error.message, new RegExp(`HTTP ${code}`));
+				return true;
+			},
+		);
+	}
+
+	let nextStatus = 429;
+	const upstream = http.createServer((req, res) => {
+		req.resume();
+		res.writeHead(nextStatus, { "content-type": "application/json" });
+		res.end(JSON.stringify({ error: { message: `upstream ${nextStatus} ${secret}` } }));
+	});
+	await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+	t.after(() => upstream.close());
+
+	const dir = mkdtempSync(join(tmpdir(), "nano-provider-status-"));
+	const socket = join(dir, "test.sock");
+	let localStore = saveProvider(
+		emptyStore(),
+		form("local-up", { local: "yes", baseUrl: `http://127.0.0.1:${upstream.address().port}/v1`, key: secret }),
+	);
+	localStore = saveRoles(localStore, { main_provider: "local-up", main_model: "owner-model" });
+	const apiServer = http.createServer(
+		(req, res) => void handleProviderApi(req, res, { read: () => localStore, scrub: (s) => s.split(secret).join("[redacted]") }),
+	);
+	await new Promise((resolve) => apiServer.listen(socket, resolve));
+	t.after(() => {
+		apiServer.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	const postMain = () =>
+		new Promise((resolve, reject) => {
+			const payload = JSON.stringify({ messages: [] });
+			const req = http.request(
+				{
+					socketPath: socket,
+					path: "/providers/run/main",
+					method: "POST",
+					headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) },
+				},
+				(res) => {
+					let body = "";
+					res.on("data", (c) => (body += c));
+					res.on("end", () => resolve({ status: res.statusCode, body }));
+				},
+			);
+			req.on("error", reject);
+			req.end(payload);
+		});
+
+	for (const status of [429, 503, 504, 408]) {
+		nextStatus = status;
+		const res = await postMain();
+		assert.equal(res.status, status, `expected ${status} to pass through`);
+		assert.ok(!res.body.includes(secret));
+		assert.match(JSON.parse(res.body).error.message, new RegExp(`HTTP ${status}`));
+	}
+
+	for (const status of [500, 401]) {
+		nextStatus = status;
+		const res = await postMain();
+		assert.equal(res.status, 502, `expected ${status} to map to 502`);
+		assert.ok(!res.body.includes(secret));
+	}
+});

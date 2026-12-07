@@ -172,6 +172,8 @@ interface RunState {
 	aborted: boolean;
 	/** Dedupe keys of steered capture items waiting for this turn to end. */
 	captures: string[];
+	/** Last failed model error for this owner turn; sent once at agent_end if retries do not recover. */
+	pendingError?: string;
 }
 
 /** How many notes made before the session exists are kept for it. */
@@ -567,9 +569,17 @@ export class Conversation {
 			// Once a tool call is being written it is left to run; a cancel waits for the next model call.
 			if (run && event.type === "message_update" && event.assistantMessageEvent.type === "toolcall_start") run.phase = "tools";
 			// A system turn sends its final answer once, when the run ends, the way a worker takes the last assistant text.
+			// An owner turn holds model errors until retries settle so a transient error that recovers sends nothing.
 			if (run && event.type === "agent_end") {
 				run.phase = "done";
-				if (run.from === "system" && !event.willRetry) this.saySystemAnswer(event.messages);
+				if (!event.willRetry) {
+					if (run.from === "system") this.saySystemAnswer(event.messages);
+					else if (!run.aborted && run.pendingError) {
+						const pendingError = run.pendingError;
+						run.pendingError = undefined;
+						this.sayAssistant("", pendingError);
+					}
+				}
 			}
 			if (event.type !== "message_end" || event.message.role !== "assistant") return;
 			// A cancelled reply is never sent, not even the part already written.
@@ -579,9 +589,16 @@ export class Conversation {
 			if (run) run.phase = hasToolCall ? "tools" : "done";
 			// Owner turns stream each assistant message. A system turn waits for agent_end.
 			if (run?.from === "system") return;
+			const { text, error } = assistantText(event.message);
+			if (event.message.stopReason === "error") {
+				if (run) run.pendingError = error ?? "model error";
+				else this.sayAssistant(text, error);
+				return;
+			}
+			// A non-error assistant reply succeeded after any earlier error.
+			if (run) run.pendingError = undefined;
 			// `delegate` returns immediately and the model replies right after; sending text here causes a duplicate ack.
 			if (hasToolCall && toolCalls.every((c) => c.name === "delegate")) return;
-			const { text, error } = assistantText(event.message);
 			this.sayAssistant(text, error);
 		});
 		this.session = session;

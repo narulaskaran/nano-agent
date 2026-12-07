@@ -6,7 +6,7 @@ import { networkInterfaces } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBrowserHost, redact } from "../../purchases/lib/browser.mjs";
-import { createJsonSocketServer } from "./client.mjs";
+import { createJsonSocketServer, formatSocketError } from "./client.mjs";
 import { authorizedFetch, httpsTransport, parseFetchArgs } from "./fetch.mjs";
 import { fillLogin } from "./login.mjs";
 import { normalizeIp, parseAllow } from "./net.mjs";
@@ -179,7 +179,7 @@ function main() {
 			const result = await inTurn(() => browser.handle({ argv, cwd: parsed.cwd, card: parsed.card }));
 			return { ok: true, text: scrub(result.text ?? ""), ...(result.png ? { png: result.png } : {}) };
 		} catch (error) {
-			const message = String(error?.message ?? "failed").split("\n").slice(0, 6).join("\n");
+			const message = formatSocketError(error);
 			console.error(`nano-vault: ${name || "command"} failed`);
 			return { ok: false, text: scrub(`error: ${message}`) };
 		}

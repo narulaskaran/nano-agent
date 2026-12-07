@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { TaskManager } from "../../src/tasks.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,11 @@ import { type Config, loadConfig } from "../../src/config.ts";
 import type { Transport } from "../../src/decide.ts";
 import { Scheduler } from "../../src/scheduler.ts";
 import { testDecider } from "./no-decision-model.ts";
+
+/** Assert that the scripted conversation sends no further reply within `timeoutMs`. */
+export async function noMoreReplies(nano: { next: (ms?: number) => Promise<string> }, timeoutMs = 1500): Promise<void> {
+	await assert.rejects(nano.next(timeoutMs), /no reply/);
+}
 
 /** Text of every tool result in a model request, newest last. */
 export function toolResults(context: { messages: readonly unknown[] }): string[] {
