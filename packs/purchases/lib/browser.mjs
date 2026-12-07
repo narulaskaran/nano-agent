@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { createJsonSocketServer, socketCall, vaultControlled } from "../../vault/lib/client.mjs";
+import { createJsonSocketServer, formatSocketError, socketCall, vaultControlled } from "../../vault/lib/client.mjs";
 import { VAULT_SOCKET } from "../../vault/lib/paths.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -1335,7 +1335,7 @@ export function createBrowserHost(options = {}) {
 				const result = await handle({ argv: parsed.argv ?? [], cwd: parsed.cwd, card: parsed.card });
 				return { ok: true, text: result.text, ...(result.png ? { png: result.png } : {}) };
 			} catch (error) {
-				const message = String(error?.message ?? error).split("\n").slice(0, 6).join("\n");
+				const message = formatSocketError(error, undefined);
 				return { ok: false, text: out(`error: ${message}`) };
 			} finally {
 				if (IDLE_MS > 0) idle = setTimeout(() => void commands.close(), IDLE_MS);

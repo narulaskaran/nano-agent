@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import { loadConfig } from "../src/config.ts";
-import { scriptedConversation, toolResults } from "./helpers/scripted-session.ts";
+import { noMoreReplies, scriptedConversation, toolResults } from "./helpers/scripted-session.ts";
 
 /** Longer than the 1.2 s burst window, so each say() is its own message. */
 const APART_MS = 1500;
@@ -23,10 +23,6 @@ function heldCall() {
 	let release = () => {};
 	const held = new Promise<void>((resolve) => (release = resolve));
 	return { held, release };
-}
-
-async function noMoreReplies(nano: { next: (ms?: number) => Promise<string> }) {
-	await assert.rejects(nano.next(1500), /no reply/);
 }
 
 test("by default a text sent while the reply is being written cancels it, and one reply answers both", async () => {

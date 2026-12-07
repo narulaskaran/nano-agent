@@ -41,6 +41,11 @@ export function socketCall(socketPath, body, { timeoutMs, messages = {} } = {}) 
 	});
 }
 
+/** Truncate a daemon error message for Unix-socket responses. */
+export function formatSocketError(error, fallback = "failed", maxLines = 6) {
+	return String(error?.message ?? (fallback === undefined ? error : fallback)).split("\n").slice(0, maxLines).join("\n");
+}
+
 /**
  * Unix-socket HTTP server that reads one bounded UTF-8 JSON request body and writes one JSON reply.
  * Optional `onRequest(req, res)` runs first and returns true when it owns the response.
