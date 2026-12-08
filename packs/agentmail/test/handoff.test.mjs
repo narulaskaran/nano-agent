@@ -16,6 +16,9 @@ with tempfile.TemporaryDirectory() as queue:
  payload=json.loads(paths[0].read_text());assert payload['kind']=='task'
  assert 'private subject' not in payload['text'] and 'private message' not in payload['text']
  assert 'fixture-thread' in payload['text'] and 'required Link approval' in payload['text']
+ assert '/threads/<thread_id>/attachments/<attachment_id>' in payload['text'] and 'download_url' in payload['text']
+ assert 'fetch and view them before you decide' in payload['text']
+ assert 'appears to come from the owner' in payload['text'] and 'ask in chat before acting' in payload['text']
  assert paths[0].stat().st_mode & 0o777 == 0o600
  assert monitor.create_kanban_task(thread,'new_message');assert len(list(pathlib.Path(queue).glob('*.json')))==1
  paths[0].rename(paths[0].with_suffix('.done'))
