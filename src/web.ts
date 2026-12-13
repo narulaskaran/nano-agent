@@ -198,9 +198,48 @@ function tokenLike(value: string): boolean {
  * "best-coffee-grinders-2026" are not.
  */
 function pathTokenLike(segment: string): boolean {
-	if (segment.length < 20 || !/^[A-Za-z0-9._~=+-]+$/.test(segment)) return false;
+	// "/" too: a decoded Base64 token (".../w==") can hold one.
+	if (segment.length < 20 || !/^[A-Za-z0-9._~=+/-]+$/.test(segment)) return false;
 	if (/[a-z]/.test(segment) && /[A-Z]/.test(segment) && /\d/.test(segment)) return true;
 	return /^[0-9a-f]{32,}$/i.test(segment.replaceAll("-", ""));
+}
+
+const secretName = (name: string) => SECRET_PARAM.test(name.replace(/[-_.]/g, ""));
+
+/**
+ * Where a URL carries something that looks like a credential: its query, its path (including ";name=value"
+ * path parameters), and, for a URL nested in a query value such as a redirect target, its fragment and its own
+ * nested URLs too. The outer fragment is not checked because it is never sent.
+ */
+function tokenIn(url: URL, depth = 0): string | undefined {
+	if (depth > 0 && (url.username || url.password)) return "credentials in the address";
+	const params = [...url.searchParams];
+	if (depth > 0 && url.hash) params.push(...new URLSearchParams(url.hash.slice(1)));
+	for (const [name, value] of params) {
+		if (secretName(name) || tokenLike(value)) return "a token in the query string";
+		if (depth < 3 && /^(?:https?:)?\/\//i.test(value)) {
+			let nested: URL | undefined;
+			try {
+				nested = new URL(value, url);
+			} catch {}
+			const found = nested && tokenIn(nested, depth + 1);
+			if (found) return found;
+		}
+	}
+	for (const segment of url.pathname.split("/")) {
+		let decoded = segment;
+		try {
+			decoded = decodeURIComponent(segment);
+		} catch {}
+		// Path parameters (";jsessionid=...") are checked like query parameters.
+		for (const piece of decoded.split(";")) {
+			const at = piece.indexOf("=");
+			const [name, value] = at === -1 ? ["", piece] : [piece.slice(0, at), piece.slice(at + 1)];
+			// The whole piece too: padded Base64 ("...Dw==") is not a name and a value.
+			if (pathTokenLike(piece) || pathTokenLike(value) || (name && (secretName(name) || tokenLike(value)))) return "a token in the path";
+		}
+	}
+	return undefined;
 }
 
 /** Resolve a host, giving up when the caller cancels or DNS is slow. */
@@ -240,22 +279,8 @@ export async function skipParallel(
 	} else if (!host.includes(".") || host === "localhost" || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
 		return "a private host";
 	}
-	for (const [name, value] of url.searchParams) {
-		if (SECRET_PARAM.test(name.replace(/[-_.]/g, "")) || tokenLike(value)) return "a token in the query string";
-	}
-	for (const segment of url.pathname.split("/")) {
-		let decoded = segment;
-		try {
-			decoded = decodeURIComponent(segment);
-		} catch {}
-		// Path parameters (";jsessionid=...") are checked like query parameters.
-		for (const piece of decoded.split(";")) {
-			const at = piece.indexOf("=");
-			const [name, value] = at === -1 ? ["", piece] : [piece.slice(0, at), piece.slice(at + 1)];
-			// The whole piece too: padded Base64 ("...Dw==") is not a name and a value.
-			if (pathTokenLike(piece) || pathTokenLike(value) || (name && (SECRET_PARAM.test(name.replace(/[-_.]/g, "")) || tokenLike(value)))) return "a token in the path";
-		}
-	}
+	const token = tokenIn(url);
+	if (token) return token;
 	if (host.startsWith("api.") || /\/(?:api|graphql)(?:\/|$)/i.test(url.pathname) || DATA_FILE.test(url.pathname) || /^(?:json|xml|csv|rss)$/i.test(url.searchParams.get("format") ?? "")) {
 		return "an API or data address";
 	}
