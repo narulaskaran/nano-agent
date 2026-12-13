@@ -217,7 +217,9 @@ function tokenIn(url: URL, depth = 0): string | undefined {
 	if (depth > 0 && url.hash) params.push(...new URLSearchParams(url.hash.slice(1)));
 	for (const [name, value] of params) {
 		if (secretName(name) || tokenLike(value)) return "a token in the query string";
-		if (depth < 3 && /^(?:https?:)?\/\//i.test(value)) {
+		// A redirect target: absolute ("https://..."), protocol-relative ("//..."), root-relative ("/reset?token=..."),
+		// or anything else carrying its own query, fragment or parameters.
+		if (depth < 3 && /^(?:https?:)?\/|[?#=]/i.test(value)) {
 			let nested: URL | undefined;
 			try {
 				nested = new URL(value, url);
