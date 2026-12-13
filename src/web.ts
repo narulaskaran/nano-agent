@@ -194,15 +194,22 @@ function tokenLike(value: string): boolean {
 
 /**
  * A path segment that looks like a key or a one-time link rather than a page name: 20+ characters mixing upper
- * case, lower case and digits (base64 or a JWT), or 32+ hex digits (a hash or UUID). Lower-case slugs such as
+ * case, lower case and digits (base64 or a JWT), 32+ hex digits (a hash or UUID), or a word of 16+ characters
+ * mixing letters and digits (a reset token such as "d1xyz9-1234567890abcdef..."). Slugs such as
  * "best-coffee-grinders-2026" are not.
  */
 function pathTokenLike(segment: string): boolean {
 	// "/" too: a decoded Base64 token (".../w==") can hold one.
-	if (segment.length < 20 || !/^[A-Za-z0-9._~=+/-]+$/.test(segment)) return false;
+	if (!/^[A-Za-z0-9._~=+/-]+$/.test(segment)) return false;
+	if (segment.split(/[-_.~+/=]/).some((word) => word.length >= 16 && /[A-Za-z]/.test(word) && /\d/.test(word))) return true;
+	if (segment.length < 20) return false;
 	if (/[a-z]/.test(segment) && /[A-Z]/.test(segment) && /\d/.test(segment)) return true;
 	return /^[0-9a-f]{32,}$/i.test(segment.replaceAll("-", ""));
 }
+
+/** Addresses longer than this, or needing more nested checks than this, go to the direct fetch unchecked. */
+const MAX_CHECKED_URL = 4000;
+const MAX_NESTED_CHECKS = 40;
 
 const secretName = (name: string) => SECRET_PARAM.test(name.replace(/[-_.]/g, ""));
 
@@ -211,7 +218,7 @@ const secretName = (name: string) => SECRET_PARAM.test(name.replace(/[-_.]/g, ""
  * path parameters), and, for a URL nested in a query value such as a redirect target, its fragment and its own
  * nested URLs too. The outer fragment is not checked because it is never sent.
  */
-function tokenIn(url: URL, depth = 0): string | undefined {
+function tokenIn(url: URL, depth = 0, budget = { nested: 0 }): string | undefined {
 	if (depth > 0 && (url.username || url.password)) return "credentials in the address";
 	const params = [...url.searchParams];
 	if (depth > 0 && url.hash) params.push(...new URLSearchParams(url.hash.slice(1)));
@@ -220,11 +227,13 @@ function tokenIn(url: URL, depth = 0): string | undefined {
 		// A redirect target: absolute ("https://..."), protocol-relative ("//..."), root-relative ("/reset?token=..."),
 		// or anything else carrying its own query, fragment or parameters.
 		if (depth < 3 && /^(?:https?:)?\/|[?#=]/i.test(value)) {
+			if (++budget.nested > MAX_NESTED_CHECKS) return "an address too complex to check";
 			let nested: URL | undefined;
 			try {
-				nested = new URL(value, url);
+				// Resolved against the origin only, so "#x" or "?a=b" does not inherit this URL's own query.
+				nested = new URL(value, url.origin);
 			} catch {}
-			const found = nested && tokenIn(nested, depth + 1);
+			const found = nested && tokenIn(nested, depth + 1, budget);
 			if (found) return found;
 		}
 	}
@@ -281,6 +290,7 @@ export async function skipParallel(
 	} else if (!host.includes(".") || host === "localhost" || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
 		return "a private host";
 	}
+	if (raw.length > MAX_CHECKED_URL) return "an address too long to check";
 	const token = tokenIn(url);
 	if (token) return token;
 	if (host.startsWith("api.") || /\/(?:api|graphql)(?:\/|$)/i.test(url.pathname) || DATA_FILE.test(url.pathname) || /^(?:json|xml|csv|rss)$/i.test(url.searchParams.get("format") ?? "")) {

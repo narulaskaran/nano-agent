@@ -75,6 +75,10 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		["https://example.com/login?next=%2Freset%3Ftoken%3D8e6f9742", "a token in the query string"],
 		["https://example.com/login?next=reset%3Fcode%3D1234", "a token in the query string"],
 		["https://example.com/login?next=%2Faccount%2Forders", undefined],
+		["https://example.com/reset/MQ/d1xyz9-1234567890abcdef1234567890abcdef/", "a token in the path"],
+		["https://example.com/reset/MQ/5ki-4d0b9f8a1c2e3f4a5b6c/", "a token in the path"],
+		["https://example.com/wiki/List_of_2026_films", undefined],
+		["https://example.com/en-us/product/xbox-series-x-1tb-console/", undefined],
 		["https://example.com/2026/11/best-coffee-grinders-under-100-dollars", undefined],
 		["https://example.com/dp/B0CXYZ1234", undefined],
 		["http://printer.lan./status", "a private host"],
@@ -91,6 +95,16 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 	assert.equal(await skipParallel("https://intranet.example.com/", resolvesTo(ip(10, 0, 0, 7))), "a host on a private network");
 	assert.equal(await skipParallel("https://gone.example.com/", async () => { throw new Error("ENOTFOUND"); }), "a host that did not resolve");
 	assert.equal(await skipParallel("https://empty.example.com/", resolvesTo()), "a host that did not resolve");
+});
+
+test("skipParallel stays fast on addresses built to make the nested check explode", async () => {
+	const started = Date.now();
+	const many = `https://example.com/p?${Array.from({ length: 200 }, () => "a=%23x").join("&")}`;
+	assert.equal(await skipParallel(many, resolvesTo(publicIp)), "an address too complex to check");
+	const deep = `https://example.com/p?${Array.from({ length: 30 }, (_, i) => `r${i}=%2Fq%3Fs%3D%252Ft%253Fu%253Dv`).join("&")}`;
+	assert.ok(["an address too complex to check", undefined].includes(await skipParallel(deep, resolvesTo(publicIp))));
+	assert.equal(await skipParallel(`https://example.com/?q=${"x".repeat(5000)}`, resolvesTo(publicIp)), "an address too long to check");
+	assert.ok(Date.now() - started < 500, "under half a second");
 });
 
 test("skipParallel stops waiting on DNS when the call is cancelled", async () => {
