@@ -57,6 +57,14 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		["https://example.com/reset?code=1234", "a token in the query string"],
 		["https://bucket.example.com/f?X-Amz-Signature=abc&X-Amz-Expires=60", "a token in the query string"],
 		["https://example.com/l?u=aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v", "a token in the query string"],
+		["https://example.com/data?api-key=abc123", "a token in the query string"],
+		["https://example.com/d?Access.Key=abc", "a token in the query string"],
+		["https://example.com/reset/aB3dE5fG7hJ9kL1mN3pQ5r", "a token in the path"],
+		["https://example.com/invite/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0", "a token in the path"],
+		["https://example.com/2026/11/best-coffee-grinders-under-100-dollars", undefined],
+		["https://example.com/dp/B0CXYZ1234", undefined],
+		["http://printer.lan./status", "a private host"],
+		["http://router./", "a private host"],
 		["https://api.example.com/v1/items", "an API or data address"],
 		["https://example.com/api/items", "an API or data address"],
 		["https://example.com/feed.json", "an API or data address"],
@@ -67,7 +75,17 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 	];
 	for (const [url, want] of cases) assert.equal(await skipParallel(url, resolvesTo(publicIp)), want, url);
 	assert.equal(await skipParallel("https://intranet.example.com/", resolvesTo(ip(10, 0, 0, 7))), "a host on a private network");
-	assert.equal(await skipParallel("https://gone.example.com/", async () => { throw new Error("ENOTFOUND"); }), undefined, "an unresolvable name is Parallel's to try");
+	assert.equal(await skipParallel("https://gone.example.com/", async () => { throw new Error("ENOTFOUND"); }), "a host that did not resolve");
+	assert.equal(await skipParallel("https://empty.example.com/", resolvesTo()), "a host that did not resolve");
+});
+
+test("skipParallel stops waiting on DNS when the call is cancelled", async () => {
+	const controller = new AbortController();
+	const stalled = () => new Promise<string[]>(() => {});
+	setTimeout(() => controller.abort(), 20);
+	const started = Date.now();
+	assert.equal(await skipParallel("https://slow.example.com/", stalled, controller.signal), "cancelled");
+	assert.ok(Date.now() - started < 1000);
 });
 
 test("extract asks for the page text and returns it, cut to the limit", async () => {
@@ -79,6 +97,8 @@ test("extract asks for the page text and returns it, cut to the limit", async ()
 	assert.deepEqual(page, { title: "A page", text: "word word wo", cut: true });
 	assert.equal(seen[0]?.path, "/v1/extract");
 	assert.deepEqual(seen[0]?.body, { urls: ["https://example.com/"], advanced_settings: { excerpt_settings: { max_chars_per_result: 1000 }, full_content: { max_chars_per_result: 13 } } });
+	await parallel.extract("https://example.com/cb?x=1#access_token=abc", 12);
+	assert.deepEqual((seen[1]?.body as { urls: string[] }).urls, ["https://example.com/cb?x=1"], "the fragment is never sent");
 	const whole = await parallel.extract("https://example.com/", 1000);
 	assert.equal(whole.cut, false);
 	assert.equal(whole.text, "word ".repeat(10).trim());
@@ -114,6 +134,8 @@ test("search returns titles, URLs and short excerpts", async () => {
 	assert.ok(results[0]?.snippet.startsWith("one two … yyy"));
 	assert.ok((results[0]?.snippet.length ?? 0) <= 1501);
 	assert.deepEqual(results[1], { title: "B", url: "https://example.com/b", snippet: "" });
+	const odd = createParallel({ transport: stubTransport(() => ({ status: 200, body: {} })) });
+	await assert.rejects(odd.search("anything", 5), ParallelError, "a reply without results is a failure, so Brave is tried");
 });
 
 test("through the vault, the key entry is used by name and a vault without it is not asked again for a while", async (t) => {
@@ -220,7 +242,7 @@ test("routedSearch skips the decision when only one engine is set up", async () 
 type ToolResult = { content: { type: string; text?: string }[] };
 type Execute = (id: string, params: Record<string, unknown>, signal?: AbortSignal) => Promise<ToolResult>;
 
-function tools(config: Partial<Config>, extra: { parallel?: Parallel; decider?: Decider }): Map<string, Execute> {
+function tools(config: Partial<Config>, extra: { parallel?: Parallel; decider?: Decider; resolveHost?: (host: string) => Promise<string[]> }): Map<string, Execute> {
 	const found = new Map<string, Execute>();
 	const register = nanoTools(config as Config, {} as never, {} as never, "space", { modelRuntime: {} as never, ...extra });
 	void register({ registerTool: (tool: { name: string; execute: Execute }) => void found.set(tool.name, tool.execute) } as unknown as ExtensionAPI);
@@ -232,7 +254,7 @@ const textOf = (out: ToolResult) => out.content.map((part) => part.text ?? "").j
 test("web_fetch reads a public page through Parallel Extract", async () => {
 	const asked: string[] = [];
 	const parallel: Parallel = { available: () => true, search: async () => [], extract: async (url, max) => (asked.push(`${url} ${max}`), { title: "Ramen", text: "Ramen is a noodle soup.", cut: false }) };
-	const fetchPage = tools({}, { parallel }).get("web_fetch")!;
+	const fetchPage = tools({}, { parallel, resolveHost: resolvesTo(publicIp) }).get("web_fetch")!;
 	const out = textOf(await fetchPage("1", { url: "https://en.wikipedia.org/wiki/Ramen" }));
 	assert.equal(out, "Read with Parallel Extract: Ramen\n\nRamen is a noodle soup.");
 	assert.deepEqual(asked, ["https://en.wikipedia.org/wiki/Ramen 20000"]);
@@ -247,13 +269,18 @@ test("web_fetch goes straight to the page for a private address, and after a Par
 	t.after(() => server.close());
 	const asked: string[] = [];
 	const parallel: Parallel = { available: () => true, search: async () => [], extract: async (url) => { asked.push(url); throw new ParallelError("HTTP 402"); } };
-	const fetchPage = tools({}, { parallel }).get("web_fetch")!;
+	// The first test name resolves to a public address for the private-network check, and fails for the real fetch.
+	const fetchPage = tools({}, { parallel, resolveHost: async (host) => (host === "nano-test.invalid" ? [publicIp] : []) }).get("web_fetch")!;
 	const local = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
 	assert.equal(textOf(await fetchPage("1", { url: local })), "HTTP 200 text/plain\n\nlocal page");
 	assert.deepEqual(asked, [], "a private address never reached Parallel");
 
-	// A name that does not resolve is Parallel's to try; when Parallel fails, the plain fetch runs (and fails here too).
+	// A public name goes to Parallel; when Parallel fails, the plain fetch runs (and fails here too).
 	await assert.rejects(fetchPage("2", { url: "https://nano-test.invalid/page" }), /fetch failed/);
+	assert.deepEqual(asked, ["https://nano-test.invalid/page"]);
+
+	// A name that does not resolve is kept away from Parallel.
+	await assert.rejects(fetchPage("3", { url: "https://other-test.invalid/page" }), /fetch failed/);
 	assert.deepEqual(asked, ["https://nano-test.invalid/page"]);
 });
 

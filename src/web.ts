@@ -20,6 +20,8 @@ export const PARALLEL_VAULT_ENTRY = "parallel";
 const VAULT_MISSING_RETRY_MS = 10 * 60_000;
 const EXTRACT_TIMEOUT_MS = 25_000;
 const SEARCH_TIMEOUT_MS = 20_000;
+/** How long the private-network check waits for DNS before keeping the address away from Parallel. */
+const DNS_TIMEOUT_MS = 2000;
 /** The vault caps a response body at 200 kB, so the page text asked for stays well below it. */
 const EXTRACT_MAX_CHARS = 60_000;
 /** Parallel's search excerpts run to several kB per result; this is plenty for the model to judge a result by. */
@@ -114,11 +116,14 @@ export function createParallel(
 		},
 		async extract(url, maxChars, signal) {
 			const limit = Math.max(1, Math.min(Math.floor(maxChars), EXTRACT_MAX_CHARS));
+			// The fragment never reaches a web server, and it can hold a credential (#access_token=...).
+			const target = new URL(url);
+			target.hash = "";
 			const data = await post(
 				transport,
 				"/v1/extract",
 				// Excerpts cannot be turned off; the smallest useful size keeps the reply small.
-				{ urls: [url], advanced_settings: { excerpt_settings: { max_chars_per_result: 1000 }, full_content: { max_chars_per_result: limit + 1 } } },
+				{ urls: [target.href], advanced_settings: { excerpt_settings: { max_chars_per_result: 1000 }, full_content: { max_chars_per_result: limit + 1 } } },
 				bounded(signal, EXTRACT_TIMEOUT_MS),
 			);
 			const failure = (data.errors as { error_type?: string; http_status_code?: number | null }[] | undefined)?.[0];
@@ -135,7 +140,8 @@ export function createParallel(
 				{ mode: "fast", search_queries: [query], advanced_settings: { max_results: Math.max(1, Math.min(Math.floor(count), 20)) } },
 				bounded(signal, SEARCH_TIMEOUT_MS),
 			);
-			const results = (data.results as { title?: string; url?: string; publish_date?: string | null; excerpts?: string[] }[] | undefined) ?? [];
+			if (!Array.isArray(data.results)) throw new ParallelError("an unexpected reply");
+			const results = data.results as { title?: string; url?: string; publish_date?: string | null; excerpts?: string[] }[];
 			return results.map((item) => {
 				const snippet = clean((item.excerpts ?? []).join(" … "));
 				return {
@@ -176,8 +182,8 @@ export function restrictedAddress(address: string): boolean {
 }
 
 const PRIVATE_SUFFIXES = [".localhost", ".local", ".lan", ".home", ".internal", ".intranet", ".corp", ".home.arpa", ".ts.net"];
-/** Query parameters that usually carry a credential or a one-time link. */
-const SECRET_PARAM = /^(?:x-amz-.*|x-goog-.*|.*(?:token|secret|passw(?:or)?d|signature|apikey|api_key|session|auth).*|key|sig|code|otp|pwd|sid|jwt|nonce|ticket|hash|state|expires)$/i;
+/** Query parameter names, with `-`, `_` and `.` removed, that usually carry a credential or a one-time link. */
+const SECRET_PARAM = /^(?:xamz.*|xgoog.*|.*(?:token|secret|passw(?:or)?d|signature|apikey|accesskey|privatekey|credential|session|auth).*|key|sig|code|otp|pwd|sid|jwt|nonce|ticket|hash|state|expires)$/i;
 /** File types that are data rather than a page: the plain fetch returns them as they are. */
 const DATA_FILE = /\.(?:json|jsonl|xml|csv|tsv|txt|rss|atom|ics|ya?ml|geojson)$/i;
 
@@ -187,11 +193,37 @@ function tokenLike(value: string): boolean {
 }
 
 /**
+ * A path segment that looks like a key or a one-time link rather than a page name: 20+ characters mixing upper
+ * case, lower case and digits (base64 or a JWT), or 32+ hex digits (a hash or UUID). Lower-case slugs such as
+ * "best-coffee-grinders-2026" are not.
+ */
+function pathTokenLike(segment: string): boolean {
+	if (segment.length < 20 || !/^[A-Za-z0-9._~=+-]+$/.test(segment)) return false;
+	if (/[a-z]/.test(segment) && /[A-Z]/.test(segment) && /\d/.test(segment)) return true;
+	return /^[0-9a-f]{32,}$/i.test(segment.replaceAll("-", ""));
+}
+
+/** Resolve a host, giving up when the caller cancels or DNS is slow. */
+function resolveBounded(host: string, resolve: (host: string) => Promise<string[]>, signal?: AbortSignal): Promise<string[]> {
+	const deadline = signal ? AbortSignal.any([signal, AbortSignal.timeout(DNS_TIMEOUT_MS)]) : AbortSignal.timeout(DNS_TIMEOUT_MS);
+	return new Promise((ok, fail) => {
+		if (deadline.aborted) return fail(deadline.reason);
+		const stop = () => fail(deadline.reason);
+		deadline.addEventListener("abort", stop, { once: true });
+		resolve(host).then(ok, fail).finally(() => deadline.removeEventListener("abort", stop));
+	});
+}
+
+/**
  * Why this address must not go to Parallel, or undefined when it may. Standard Parallel traffic is not zero data
  * retention, and a URL can carry a credential, so these are fetched directly instead: non-public hosts, addresses
  * with credentials or a token-like query string, and API or data URLs (Extract would rewrite them as prose).
  */
-export async function skipParallel(raw: string, resolve: (host: string) => Promise<string[]> = resolveAll): Promise<string | undefined> {
+export async function skipParallel(
+	raw: string,
+	resolve: (host: string) => Promise<string[]> = resolveAll,
+	signal?: AbortSignal,
+): Promise<string | undefined> {
 	let url: URL;
 	try {
 		url = new URL(raw);
@@ -201,21 +233,31 @@ export async function skipParallel(raw: string, resolve: (host: string) => Promi
 	if (url.protocol !== "https:" && url.protocol !== "http:") return "not a web address";
 	if (url.username || url.password) return "credentials in the address";
 	if (url.port) return "a non-standard port";
-	const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+	// A trailing dot ("printer.lan.") names the same host.
+	const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.+$/, "").toLowerCase();
 	if (isIP(host)) {
 		if (restrictedAddress(host)) return "a private address";
 	} else if (!host.includes(".") || host === "localhost" || PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
 		return "a private host";
 	}
 	for (const [name, value] of url.searchParams) {
-		if (SECRET_PARAM.test(name) || tokenLike(value)) return "a token in the query string";
+		if (SECRET_PARAM.test(name.replace(/[-_.]/g, "")) || tokenLike(value)) return "a token in the query string";
+	}
+	for (const segment of url.pathname.split("/")) {
+		let decoded = segment;
+		try {
+			decoded = decodeURIComponent(segment);
+		} catch {}
+		if (pathTokenLike(decoded)) return "a token in the path";
 	}
 	if (host.startsWith("api.") || /\/(?:api|graphql)(?:\/|$)/i.test(url.pathname) || DATA_FILE.test(url.pathname) || /^(?:json|xml|csv|rss)$/i.test(url.searchParams.get("format") ?? "")) {
 		return "an API or data address";
 	}
 	if (!isIP(host)) {
-		const addresses = await resolve(host).catch(() => [] as string[]);
-		// A name that does not resolve here is Parallel's to try; one that resolves to a private address is not.
+		// Fail closed: a name that does not resolve here could be an internal one, and the direct fetch would fail on it too.
+		const addresses = await resolveBounded(host, resolve, signal).catch(() => undefined);
+		if (signal?.aborted) return "cancelled";
+		if (!addresses?.length) return "a host that did not resolve";
 		if (addresses.some(restrictedAddress)) return "a host on a private network";
 	}
 	return undefined;

@@ -121,7 +121,7 @@ function stringArg(args: Record<string, unknown>, name: string, max: number): st
  * page read is reported to the model. With Parallel (src/web.ts), a page is read through Parallel Extract first and a search
  * goes to whichever engine the decision model picks; the plain fetch and Brave remain the fallbacks.
  */
-export function webTools(braveApiKey: string | undefined, policy: Partial<WebPolicy> = {}, options: { parallel?: Parallel; decider?: Decider } = {}): ComposeTool[] {
+export function webTools(braveApiKey: string | undefined, policy: Partial<WebPolicy> = {}, options: { parallel?: Parallel; decider?: Decider; resolveHost?: (host: string) => Promise<string[]> } = {}): ComposeTool[] {
 	const rules = { ...DEFAULT_POLICY, ...policy };
 	const limit = (signal: AbortSignal) => AbortSignal.any([signal, AbortSignal.timeout(rules.timeoutMs)]);
 	const parallel = options.parallel?.available() ? options.parallel : undefined;
@@ -155,7 +155,7 @@ export function webTools(braveApiKey: string | undefined, policy: Partial<WebPol
 		async run(args, signal) {
 			const url = stringArg(args, "url", 2000);
 			if (parallel) {
-				const skip = await skipParallel(url);
+				const skip = await skipParallel(url, options.resolveHost, signal);
 				if (!skip) {
 					try {
 						const page = await parallel.extract(url, MAX_CHARS, signal);

@@ -181,7 +181,7 @@ export function nanoTools(
 	channel: Channel,
 	scheduler: Scheduler,
 	spaceId: string,
-	extra: { modelRuntime: ModelRuntime; worker?: boolean; parallel?: Parallel; decider?: Decider },
+	extra: { modelRuntime: ModelRuntime; worker?: boolean; parallel?: Parallel; decider?: Decider; resolveHost?: (host: string) => Promise<string[]> },
 ): ExtensionFactory {
 	return (pi) => {
 		pi.registerTool({
@@ -356,7 +356,7 @@ export function nanoTools(
 			async execute(_id, params, signal) {
 				const max = params.max_chars ?? 20_000;
 				if (parallel.available()) {
-					const skip = await skipParallel(params.url);
+					const skip = await skipParallel(params.url, extra.resolveHost, signal);
 					if (!skip) {
 						try {
 							const page = await parallel.extract(params.url, max, signal);
