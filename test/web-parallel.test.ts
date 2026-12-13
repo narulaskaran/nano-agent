@@ -64,6 +64,8 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		["https://example.com/login;jsessionid=0123456789ABCDEF0123456789ABCDEF", "a token in the path"],
 		["https://example.com/cart;sid=abc/items", "a token in the path"],
 		["https://example.com/p;color=navy;size=m", undefined],
+		["https://example.com/reset/AAECAwQFBgcICQoLDA0ODw==", "a token in the path"],
+		["https://example.com/a;b/AAECAwQFBgcICQoLDA0ODw%3D%3D", "a token in the path"],
 		["https://example.com/2026/11/best-coffee-grinders-under-100-dollars", undefined],
 		["https://example.com/dp/B0CXYZ1234", undefined],
 		["http://printer.lan./status", "a private host"],

@@ -252,7 +252,8 @@ export async function skipParallel(
 		for (const piece of decoded.split(";")) {
 			const at = piece.indexOf("=");
 			const [name, value] = at === -1 ? ["", piece] : [piece.slice(0, at), piece.slice(at + 1)];
-			if ((name && SECRET_PARAM.test(name.replace(/[-_.]/g, ""))) || pathTokenLike(value) || (name && tokenLike(value))) return "a token in the path";
+			// The whole piece too: padded Base64 ("...Dw==") is not a name and a value.
+			if (pathTokenLike(piece) || pathTokenLike(value) || (name && (SECRET_PARAM.test(name.replace(/[-_.]/g, "")) || tokenLike(value)))) return "a token in the path";
 		}
 	}
 	if (host.startsWith("api.") || /\/(?:api|graphql)(?:\/|$)/i.test(url.pathname) || DATA_FILE.test(url.pathname) || /^(?:json|xml|csv|rss)$/i.test(url.searchParams.get("format") ?? "")) {
