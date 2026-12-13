@@ -248,7 +248,12 @@ export async function skipParallel(
 		try {
 			decoded = decodeURIComponent(segment);
 		} catch {}
-		if (pathTokenLike(decoded)) return "a token in the path";
+		// Path parameters (";jsessionid=...") are checked like query parameters.
+		for (const piece of decoded.split(";")) {
+			const at = piece.indexOf("=");
+			const [name, value] = at === -1 ? ["", piece] : [piece.slice(0, at), piece.slice(at + 1)];
+			if ((name && SECRET_PARAM.test(name.replace(/[-_.]/g, ""))) || pathTokenLike(value) || (name && tokenLike(value))) return "a token in the path";
+		}
 	}
 	if (host.startsWith("api.") || /\/(?:api|graphql)(?:\/|$)/i.test(url.pathname) || DATA_FILE.test(url.pathname) || /^(?:json|xml|csv|rss)$/i.test(url.searchParams.get("format") ?? "")) {
 		return "an API or data address";
