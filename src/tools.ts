@@ -4,11 +4,13 @@ import type { ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import type { Channel } from "./channel.ts";
 import { type Config, currentTimezone } from "./config.ts";
+import { createDecider, type Decider } from "./decide.ts";
 import { ask, askLocal, type ChatFn } from "./local.ts";
 import { chooseModel, completeText, getMainModel } from "./models.ts";
 import { DEFAULT_PDF_DPI, DEFAULT_PDF_PAGES, MAX_PDF_DPI, MAX_PDF_PAGES, MIN_PDF_DPI, viewPdf } from "./pdf.ts";
 import { cronMatches, type Job, parseLocalTime, type Scheduler } from "./scheduler.ts";
 import { workspaceDir } from "./session.ts";
+import { formatResults, type Parallel, routedSearch, type SearchResult, sharedParallel, skipParallel } from "./web.ts";
 
 export const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
 
@@ -136,6 +138,40 @@ function describeHealth(job: Job, timeZone: string): string {
 	return job.lastFired ? "ran, no health record" : "not run yet";
 }
 
+/** The plain fetch: the page's own server, read directly. Used when Parallel is not set up, refused or failed. */
+async function directFetch(url: string, max: number, signal?: AbortSignal): Promise<string> {
+	const response = await fetch(url, {
+		signal: signal ?? AbortSignal.timeout(30_000),
+		redirect: "follow",
+		headers: { "user-agent": "Mozilla/5.0 (compatible; personal-assistant)", accept: "text/html,*/*" },
+	});
+	const type = response.headers.get("content-type") ?? "";
+	if (isBinaryContent(type)) {
+		await response.body?.cancel().catch(() => {});
+		throw new Error(`Refusing binary content (${mediaType(type)}).`);
+	}
+	const download = await readCappedText(response.body, WEB_FETCH_BYTE_CAP);
+	const readable = type.includes("html") ? htmlToText(download.text) : download.text;
+	const limited = readable.length > max ? `${readable.slice(0, max)}\n[cut at ${max} of ${readable.length} chars]` : readable;
+	const body = download.cut ? [limited, `[cut at ${download.bytes} bytes]`].filter(Boolean).join("\n") : limited;
+	return `HTTP ${response.status} ${type}\n\n${body}`;
+}
+
+async function braveSearch(query: string, count: number, key: string, signal?: AbortSignal): Promise<SearchResult[]> {
+	const url = new URL("https://api.search.brave.com/res/v1/web/search");
+	url.searchParams.set("q", query);
+	url.searchParams.set("count", String(count));
+	const response = await fetch(url, {
+		signal: signal ?? AbortSignal.timeout(20_000),
+		headers: { accept: "application/json", "x-subscription-token": key },
+	});
+	if (!response.ok) throw new Error(`Search failed: HTTP ${response.status}`);
+	const data = (await response.json()) as {
+		web?: { results?: { title: string; url: string; description?: string; age?: string }[] };
+	};
+	return (data.web?.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: htmlToText(r.description ?? ""), ...(r.age ? { age: r.age } : {}) }));
+}
+
 /**
  * Tools Nano adds on top of Pi's built-in read/bash/edit/write/grep/find/ls.
  * In a background worker (`worker: true`), `channel` is a buffer: nothing reaches the owner directly.
@@ -145,7 +181,7 @@ export function nanoTools(
 	channel: Channel,
 	scheduler: Scheduler,
 	spaceId: string,
-	extra: { modelRuntime: ModelRuntime; worker?: boolean },
+	extra: { modelRuntime: ModelRuntime; worker?: boolean; parallel?: Parallel; decider?: Decider },
 ): ExtensionFactory {
 	return (pi) => {
 		pi.registerTool({
@@ -305,6 +341,10 @@ export function nanoTools(
 			},
 		});
 
+		const parallel = extra.parallel ?? sharedParallel(config.parallelApiKey);
+		const decider = extra.decider ?? (config.dataDir ? createDecider({ dataDir: config.dataDir }) : undefined);
+		const log = (line: string) => console.error(`nano: ${line}`);
+
 		pi.registerTool({
 			name: "web_fetch",
 			label: "Fetch page",
@@ -314,27 +354,27 @@ export function nanoTools(
 				max_chars: Type.Optional(Type.Number({ description: "Default 20000" })),
 			}),
 			async execute(_id, params, signal) {
-				const response = await fetch(params.url, {
-					signal: signal ?? AbortSignal.timeout(30_000),
-					redirect: "follow",
-					headers: { "user-agent": "Mozilla/5.0 (compatible; personal-assistant)", accept: "text/html,*/*" },
-				});
-				const type = response.headers.get("content-type") ?? "";
-				if (isBinaryContent(type)) {
-					await response.body?.cancel().catch(() => {});
-					throw new Error(`Refusing binary content (${mediaType(type)}).`);
-				}
-				const download = await readCappedText(response.body, WEB_FETCH_BYTE_CAP);
-				const readable = type.includes("html") ? htmlToText(download.text) : download.text;
 				const max = params.max_chars ?? 20_000;
-				const limited = readable.length > max ? `${readable.slice(0, max)}\n[cut at ${max} of ${readable.length} chars]` : readable;
-				const body = download.cut ? [limited, `[cut at ${download.bytes} bytes]`].filter(Boolean).join("\n") : limited;
-				return text(`HTTP ${response.status} ${type}\n\n${body}`);
+				if (parallel.available()) {
+					const skip = await skipParallel(params.url);
+					if (!skip) {
+						try {
+							const page = await parallel.extract(params.url, max, signal);
+							log("web_fetch: Parallel Extract");
+							return text(`Read with Parallel Extract${page.title ? `: ${page.title}` : ""}\n\n${page.text}${page.cut ? `\n[cut at ${page.text.length} chars]` : ""}`);
+						} catch (error) {
+							if (signal?.aborted) throw error;
+							log(`web_fetch: direct, Parallel failed (${(error as Error)?.message ?? error})`);
+						}
+					} else log(`web_fetch: direct (${skip})`);
+				}
+				return text(await directFetch(params.url, max, signal));
 			},
 		});
 
-		if (config.braveApiKey) {
-			const key = config.braveApiKey;
+		const braveKey = config.braveApiKey;
+		const brave = braveKey ? (query: string, count: number, signal?: AbortSignal) => braveSearch(query, count, braveKey, signal) : undefined;
+		if (brave || parallel.available()) {
 			pi.registerTool({
 				name: "web_search",
 				label: "Web search",
@@ -344,24 +384,16 @@ export function nanoTools(
 					count: Type.Optional(Type.Number({ description: "Results to return, default 6, max 20" })),
 				}),
 				async execute(_id, params, signal) {
-					const url = new URL("https://api.search.brave.com/res/v1/web/search");
-					url.searchParams.set("q", params.query);
-					url.searchParams.set("count", String(Math.min(params.count ?? 6, 20)));
-					const response = await fetch(url, {
-						signal: signal ?? AbortSignal.timeout(20_000),
-						headers: { accept: "application/json", "x-subscription-token": key },
+					const results = await routedSearch({
+						query: params.query,
+						count: Math.min(params.count ?? 6, 20),
+						signal,
+						decider,
+						parallel,
+						brave,
+						log: (line) => log(`web_search: ${line}`),
 					});
-					if (!response.ok) throw new Error(`Search failed: HTTP ${response.status}`);
-					const data = (await response.json()) as {
-						web?: { results?: { title: string; url: string; description?: string; age?: string }[] };
-					};
-					const results = data.web?.results ?? [];
-					if (results.length === 0) return text("No results.");
-					return text(
-						results
-							.map((r, i) => `${i + 1}. ${r.title}\n${r.url}\n${htmlToText(r.description ?? "")}${r.age ? ` (${r.age})` : ""}`)
-							.join("\n\n"),
-					);
+					return text(formatResults(results));
 				},
 			});
 		}
