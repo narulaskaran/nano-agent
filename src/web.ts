@@ -190,11 +190,12 @@ const MAX_CHECKED_URL = 4000;
 /**
  * Whether the part of the address Parallel would see (host, path and query; the fragment is never sent) looks like
  * it carries a credential. One blunt scan of the text, decoded up to three times so encoded redirect targets are
- * covered too: a secret's `name=`, credentials before an `@`, a run of 16+ letters and digits mixing both (a key,
- * Base64, a reset token), or 32+ hex digits (a hash, a UUID). A false alarm only means the plain fetch reads the page.
+ * covered too: a secret's `name=`, credentials before an `@`, or an opaque run (see `opaque`). A false alarm only
+ * means the plain fetch reads the page.
  */
 function carriesToken(url: URL): boolean {
-	let text = `${url.host}${url.pathname}${url.search}`;
+	const raw = `${url.host}${url.pathname}${url.search}`;
+	let text = raw;
 	for (let i = 0; i < 3 && text.includes("%"); i++) {
 		try {
 			text = decodeURIComponent(text);
@@ -202,9 +203,23 @@ function carriesToken(url: URL): boolean {
 			break;
 		}
 	}
-	for (const [, name] of text.matchAll(/([\w.-]+)=/g)) if (SECRET_NAME.test(name.replace(/[-_.]/g, ""))) return true;
+	for (const piece of text.split(/[?&;#/\s]/)) {
+		const at = piece.indexOf("=");
+		if (at > 0 && SECRET_NAME.test(piece.slice(0, at).replace(/[-_.]/g, ""))) return true;
+	}
+	// The raw text too, with encoded Base64 characters kept inside the run ("...DA0O%2Fw%3D%3D").
+	return /:\/\/[^/?#@\s]+@/.test(text) || opaque(text) || opaque(raw.replace(/%(?:2F|2B|3D)/gi, "_"));
+}
+
+/**
+ * A key, a reset token or a session ID rather than a word: 16+ letters and digits mixing both, 20+ Base64url
+ * characters mixing upper case, lower case and digits, or 32+ hex digits (a hash, a UUID). Lower-case slugs such
+ * as "best-coffee-grinders-2026" are not.
+ */
+function opaque(text: string): boolean {
 	for (const [run] of text.matchAll(/[A-Za-z0-9]{16,}/g)) if (/[A-Za-z]/.test(run) && /\d/.test(run)) return true;
-	return /:\/\/[^/?#@\s]+@/.test(text) || /(?:[0-9a-f]-?){32,}/i.test(text);
+	for (const [run] of text.matchAll(/[\w-]{20,}/g)) if (/[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run)) return true;
+	return /(?:[0-9a-f]-?){32,}/i.test(text);
 }
 
 /**

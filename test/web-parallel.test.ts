@@ -37,6 +37,8 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		"https://example.com/2026/11/best-coffee-grinders-under-100-dollars",
 		"https://example.com/dp/B0CXYZ1234?th=1",
 		"https://example.com/watch?v=dQw4w9WgXcQ",
+		"https://example.com/search?q=Best%20Coffee%20Grinders%202026",
+		"https://example.com/wiki/Python_(programming_language)",
 	];
 	// Keys, one-time links and session IDs wherever they sit: query, path, path parameters, nested redirect targets.
 	const tokens = [
@@ -48,6 +50,8 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		"https://example.com/d?Access.Key=abc",
 		"https://example.com/reset?Zx9k2Lm4Qp7Rt1Vw3Yb5Nc8D",
 		"https://example.com/reset/aB3dE5fG7hJ9kL1mN3pQ5r",
+		"https://example.com/reset/7Qkd3w_yE9Kx2m-Vt8PqRA",
+		"https://example.com/reset/7Qkd3w_yE9%2FKx2m-Vt8PqRA",
 		"https://example.com/invite/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
 		"https://example.com/login;jsessionid=0123456789ABCDEF0123456789ABCDEF",
 		"https://example.com/cart;sid=abc/items",
@@ -86,6 +90,9 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 	assert.equal(await skipParallel("https://intranet.example.com/", resolvesTo(ip(10, 0, 0, 7))), "a host on a private network");
 	assert.equal(await skipParallel("https://gone.example.com/", async () => { throw new Error("ENOTFOUND"); }), "a host that did not resolve");
 	assert.equal(await skipParallel("https://empty.example.com/", resolvesTo()), "a host that did not resolve");
+	const started = performance.now();
+	for (const filler of ["a", "a-", "a=", "0-"]) await skipParallel(`https://example.com/${filler.repeat(3990 / filler.length)}`, resolvesTo(publicIp));
+	assert.ok(performance.now() - started < 200, "the scan stays linear on long addresses");
 });
 
 test("skipParallel stops waiting on DNS when the call is cancelled", async () => {
