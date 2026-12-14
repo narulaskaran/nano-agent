@@ -45,6 +45,8 @@ export interface Config {
 	appDir: string;
 	packs: string[];
 	braveApiKey?: string;
+	/** Parallel for web_fetch and web_search (web.ts). Without it, a vault entry named `parallel` is used if there is one. */
+	parallelApiKey?: string;
 	/** Optional second model on an OpenAI-compatible endpoint the owner runs (llama.cpp, Ollama, ...). */
 	local?: LocalModel;
 	/** Optional owner-configured background model. */
@@ -127,6 +129,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		appDir,
 		packs: list(env.NANO_PACKS ?? "core"),
 		braveApiKey: env.BRAVE_SEARCH_API_KEY || undefined,
+		parallelApiKey: env.PARALLEL_API_KEY?.trim() || undefined,
 		local: loadLocalModel(env),
 		eventOutboxDirs: list(env.NANO_EVENT_OUTBOX_DIRS).map((path) => resolve(path)),
 		maxTasks: Math.max(1, Number(env.NANO_MAX_TASKS || 3)),

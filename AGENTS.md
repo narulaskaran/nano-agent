@@ -13,6 +13,7 @@ Goal: a running `nano` container that answers the owner's iMessages.
    - `PHOTON_PROJECT_ID` and `PHOTON_PROJECT_SECRET`: sign up at https://app.photon.codes, create a project, enable iMessage, register their phone number, and copy each value from the project's settings.
    - The model key: `OPENROUTER_API_KEY` from https://openrouter.ai/settings/keys, or the key named in `.env.example` for their provider, from that provider's API keys page. Suggest a dedicated key with a spend limit.
    - Optional `BRAVE_SEARCH_API_KEY` for web search, from https://brave.com/search/api. Offer it; skip it if they would rather not.
+   - Optional `PARALLEL_API_KEY` from https://platform.parallel.ai, for reading pages that block plain fetches and for research and shopping searches. Offer it the same way.
 
    With no clipboard to read (a remote or headless host), ask them to paste each value into `.env` themselves in an editor on that host.
 5. Once the build is done, `docker compose run --rm nano node /app/src/index.ts --check`. It must end with `nano: check ok`. If it reports a problem, fix exactly what it names; for a bad key, have the person copy it again and replace that line.
@@ -56,6 +57,7 @@ src/            the runtime (TypeScript, no build step)
   router.ts     the decision made on each owner message before its turn
   packs.ts      pack loading
   tools.ts      tools added on top of Pi's built-ins
+  web.ts        Parallel behind web_fetch and web_search, and the Brave or Parallel choice per search
   task-tools.ts delegate and task management tools
   prompt.ts     system prompt assembly
 bin/            commands on PATH (nano-local)

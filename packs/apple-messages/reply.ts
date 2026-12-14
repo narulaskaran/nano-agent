@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DatabaseSync } from "node:sqlite";
 import type { ComposeOptions, ComposeTool } from "../../src/compose.ts";
-import type { DecisionRequest } from "../../src/decide.ts";
+import type { Decider, DecisionRequest } from "../../src/decide.ts";
 import type { PackServiceContext } from "../../src/packs.ts";
+import { type Parallel, sharedParallel } from "../../src/web.ts";
 import { fetchImage, loadHistory, type Message } from "./client.ts";
 import { isNanoPost, privatePattern, speakerLabel } from "./content.ts";
 import { REMINDER_HINT, reminderPending, reminderReply } from "./remind.ts";
@@ -189,8 +190,8 @@ function cleanDraft(raw: string): string {
 	return raw.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/gu, "").replace(/^(?:\s*🤖)+/u, "").trim();
 }
 
-function publicTools(key: string | undefined, privateContext: () => string[]): ComposeTool[] {
-	return webTools(key).map((tool) => ({
+function publicTools(key: string | undefined, privateContext: () => string[], web: { parallel?: Parallel; decider?: Decider } = {}): ComposeTool[] {
+	return webTools(key, {}, web).map((tool) => ({
 		...tool,
 		async run(args, signal) {
 			const value = args[tool.name === "web_fetch" ? "url" : "query"];
@@ -235,7 +236,7 @@ export async function draftReply(
 	}
 	const memory = notes.map((note) => `${speakerLabel(job.chat, note.actor, Boolean(note.owner))}: ${note.fact}`).join("\n").slice(0, 3000);
 	const seen = [context, memory];
-	const tools = process.env.NANO_APPLE_MESSAGES_WEB === "off" ? [] : publicTools(ctx.config.braveApiKey, () => [job.body, ...seen]);
+	const tools = process.env.NANO_APPLE_MESSAGES_WEB === "off" ? [] : publicTools(ctx.config.braveApiKey, () => [job.body, ...seen], { parallel: sharedParallel(ctx.config.parallelApiKey), decider: ctx.decider });
 	tools.push(chatTool(job, seen));
 	const input = JSON.stringify({
 		recent_chat: context, same_chat_notes: memory, message: job.body, speaker: from ?? (job.owner ? "Owner" : "Participant"),
