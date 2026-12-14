@@ -207,8 +207,10 @@ function carriesToken(url: URL): boolean {
 		const at = piece.indexOf("=");
 		if (at > 0 && SECRET_NAME.test(piece.slice(0, at).replace(/[-_.]/g, ""))) return true;
 	}
-	// The raw text too, with encoded Base64 characters kept inside the run ("...DA0O%2Fw%3D%3D").
-	return /:\/\/[^/?#@\s]+@/.test(text) || opaque(text) || opaque(raw.replace(/%(?:2F|2B|3D)/gi, "_"));
+	// The raw text too, with Base64's own characters kept inside the run: encoded anywhere ("...DA0O%2Fw%3D%3D"),
+	// and a literal "+" or "=" in the path ("/reset/7Qkd...E9+Kx2...QQ=="). In a query, "+" is usually a space.
+	const packed = `${url.host}${url.pathname.replace(/[+=]/g, "_")}${url.search}`.replace(/%(?:2F|2B|3D)/gi, "_");
+	return /:\/\/[^/?#@\s]+@/.test(text) || opaque(text) || opaque(packed);
 }
 
 /**

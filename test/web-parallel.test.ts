@@ -38,6 +38,7 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		"https://example.com/dp/B0CXYZ1234?th=1",
 		"https://example.com/watch?v=dQw4w9WgXcQ",
 		"https://example.com/search?q=Best%20Coffee%20Grinders%202026",
+		"https://example.com/search?q=Best+Coffee+Grinders+2026",
 		"https://example.com/wiki/Python_(programming_language)",
 	];
 	// Keys, one-time links and session IDs wherever they sit: query, path, path parameters, nested redirect targets.
@@ -52,6 +53,7 @@ test("skipParallel keeps private, credentialed and API addresses away from Paral
 		"https://example.com/reset/aB3dE5fG7hJ9kL1mN3pQ5r",
 		"https://example.com/reset/7Qkd3w_yE9Kx2m-Vt8PqRA",
 		"https://example.com/reset/7Qkd3w_yE9%2FKx2m-Vt8PqRA",
+		"https://example.com/reset/7Qkd3wxyE9+Kx2mzVt8PqQ==",
 		"https://example.com/invite/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
 		"https://example.com/login;jsessionid=0123456789ABCDEF0123456789ABCDEF",
 		"https://example.com/cart;sid=abc/items",
