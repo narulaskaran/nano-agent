@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { createJsonSocketServer, formatSocketError, socketCall, vaultControlled } from "../../vault/lib/client.mjs";
+import { createJsonSocketServer, exitWhenFlushed, formatSocketError, socketCall, vaultControlled } from "../../vault/lib/client.mjs";
 import { VAULT_SOCKET } from "../../vault/lib/paths.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -1370,10 +1370,10 @@ if (process.argv[1] && resolve(process.argv[1]) === SELF) {
 		});
 	} else {
 		client(process.argv.slice(2)).then(
-			(code) => process.exit(code),
+			(code) => exitWhenFlushed(code),
 			(error) => {
 				console.error(`browser: ${error?.message ?? error}`);
-				process.exit(1);
+				exitWhenFlushed(1);
 			},
 		);
 	}

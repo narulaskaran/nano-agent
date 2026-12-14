@@ -2,7 +2,7 @@
 // are produced by the daemon and already redacted.
 
 import { existsSync } from "node:fs";
-import { socketCall, vaultControlled } from "./client.mjs";
+import { exitWhenFlushed, socketCall, vaultControlled } from "./client.mjs";
 import { VAULT_SOCKET } from "./paths.mjs";
 
 const HELP = `vault: credentials the agent can use and cannot read
@@ -35,4 +35,4 @@ if (!vaultControlled() && !existsSync(VAULT_SOCKET)) {
 }
 const result = await call(argv);
 if (result.text) (result.ok ? process.stdout : process.stderr).write(`${result.text}\n`);
-process.exit(result.ok ? 0 : 1);
+exitWhenFlushed(result.ok ? 0 : 1);

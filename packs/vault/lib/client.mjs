@@ -41,6 +41,16 @@ export function socketCall(socketPath, body, { timeoutMs, messages = {} } = {}) 
 	});
 }
 
+/**
+ * Exit once stdout and stderr have been written out. Writes to a pipe are
+ * asynchronous, so process.exit() straight after a large write drops everything
+ * past the first 64 KiB. A write's callback runs after the writes before it.
+ */
+export function exitWhenFlushed(code) {
+	process.exitCode = code;
+	process.stdout.write("", () => process.stderr.write("", () => process.exit(code)));
+}
+
 /** Truncate a daemon error message for Unix-socket responses. */
 export function formatSocketError(error, fallback = "failed", maxLines = 6) {
 	return String(error?.message ?? (fallback === undefined ? error : fallback)).split("\n").slice(0, maxLines).join("\n");
