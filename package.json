@@ -14,8 +14,8 @@
   "dependencies": {
     "@earendil-works/pi-ai": "1.9.0",
     "@earendil-works/pi-coding-agent": "1.9.0",
-    "@spectrum-ts/core": "12.16.0",
-    "@spectrum-ts/imessage": "12.16.0",
+    "@spectrum-ts/core": "12.18.0",
+    "@spectrum-ts/imessage": "12.18.0",
     "typebox": "1.4.8"
   },
   "devDependencies": {
