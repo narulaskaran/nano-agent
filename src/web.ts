@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { confident, type Decider, top } from "./decide.ts";
 import { providerFetch, providerSettingsAvailable } from "./provider-client.ts";
 
@@ -15,7 +16,7 @@ import { providerFetch, providerSettingsAvailable } from "./provider-client.ts";
 
 const API = "https://api.parallel.ai";
 /** The vault entry the key is read from when PARALLEL_API_KEY is unset. */
-export const PARALLEL_VAULT_ENTRY = "parallel";
+const PARALLEL_VAULT_ENTRY = "parallel";
 /** How long a vault without a `parallel` entry is believed before asking again. */
 const VAULT_MISSING_RETRY_MS = 10 * 60_000;
 const EXTRACT_TIMEOUT_MS = 25_000;
@@ -155,13 +156,10 @@ export function createParallel(
 	};
 }
 
-/** One Parallel client per key, shared by every session, so a vault found to lack the entry is remembered. */
-const shared = new Map<string, Parallel>();
+/** One Parallel client shared by every session, so a vault found to lack the entry is remembered. */
+let shared: Parallel | undefined;
 export function sharedParallel(key: string | undefined): Parallel {
-	const id = key ?? "";
-	let client = shared.get(id);
-	if (!client) shared.set(id, (client = createParallel({ key })));
-	return client;
+	return (shared ??= createParallel({ key }));
 }
 
 /** Addresses that are not ordinary public ones: private, loopback, link-local, tailnet, reserved, mapped. */
@@ -182,104 +180,45 @@ export function restrictedAddress(address: string): boolean {
 }
 
 const PRIVATE_SUFFIXES = [".localhost", ".local", ".lan", ".home", ".internal", ".intranet", ".corp", ".home.arpa", ".ts.net"];
-/** Query parameter names, with `-`, `_` and `.` removed, that usually carry a credential or a one-time link. */
-const SECRET_PARAM = /^(?:xamz.*|xgoog.*|.*(?:token|secret|passw(?:or)?d|signature|apikey|accesskey|privatekey|credential|session|auth).*|key|sig|code|otp|pwd|sid|jwt|nonce|ticket|hash|state|expires)$/i;
+/** Parameter names, with `-`, `_` and `.` removed, that usually carry a credential or a one-time link. */
+const SECRET_NAME = /^(?:xamz.*|xgoog.*|.*(?:token|secret|passw(?:or)?d|signature|apikey|accesskey|privatekey|credential|session|auth).*|key|sig|code|otp|pwd|sid|jwt|nonce|ticket|hash|state|expires)$/i;
 /** File types that are data rather than a page: the plain fetch returns them as they are. */
 const DATA_FILE = /\.(?:json|jsonl|xml|csv|tsv|txt|rss|atom|ics|ya?ml|geojson)$/i;
-
-/** A long opaque value: 24+ URL-safe characters mixing letters and digits. */
-function tokenLike(value: string): boolean {
-	return value.length >= 24 && /^[A-Za-z0-9._~+/=%-]+$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value);
-}
-
-/**
- * A path segment that looks like a key or a one-time link rather than a page name: 20+ characters mixing upper
- * case, lower case and digits (base64 or a JWT), 32+ hex digits (a hash or UUID), or a word of 16+ characters
- * mixing letters and digits (a reset token such as "d1xyz9-1234567890abcdef..."). Slugs such as
- * "best-coffee-grinders-2026" are not.
- */
-function pathTokenLike(segment: string): boolean {
-	// "/" too: a decoded Base64 token (".../w==") can hold one.
-	if (!/^[A-Za-z0-9._~=+/-]+$/.test(segment)) return false;
-	if (segment.split(/[-_.~+/=]/).some((word) => word.length >= 16 && /[A-Za-z]/.test(word) && /\d/.test(word))) return true;
-	if (segment.length < 20) return false;
-	if (/[a-z]/.test(segment) && /[A-Z]/.test(segment) && /\d/.test(segment)) return true;
-	return /^[0-9a-f]{32,}$/i.test(segment.replaceAll("-", ""));
-}
-
-/** Addresses longer than this, or needing more nested checks than this, go to the direct fetch unchecked. */
+/** Addresses longer than this go to the plain fetch unchecked. */
 const MAX_CHECKED_URL = 4000;
-const MAX_NESTED_CHECKS = 40;
-
-const secretName = (name: string) => SECRET_PARAM.test(name.replace(/[-_.]/g, ""));
 
 /**
- * Where a URL carries something that looks like a credential: its query, its path (including ";name=value"
- * path parameters), and, for a URL nested in a query value such as a redirect target, its fragment and its own
- * nested URLs too. The outer fragment is not checked because it is never sent.
+ * Whether the part of the address Parallel would see (host, path and query; the fragment is never sent) looks like
+ * it carries a credential. One blunt scan of the text, decoded up to three times so encoded redirect targets are
+ * covered too: a secret's `name=`, credentials before an `@`, a run of 16+ letters and digits mixing both (a key,
+ * Base64, a reset token), or 32+ hex digits (a hash, a UUID). A false alarm only means the plain fetch reads the page.
  */
-function tokenIn(url: URL, depth = 0, budget = { nested: 0 }): string | undefined {
-	if (depth > 0 && (url.username || url.password)) return "credentials in the address";
-	const params = [...url.searchParams];
-	if (depth > 0 && url.hash) params.push(...new URLSearchParams(url.hash.slice(1)));
-	for (const [name, value] of params) {
-		if (secretName(name) || tokenLike(value)) return "a token in the query string";
-		// A redirect target: absolute ("https://..."), protocol-relative ("//..."), root-relative ("/reset?token=..."),
-		// or anything else carrying its own query, fragment or parameters.
-		if (depth < 3 && /^(?:https?:)?\/|[?#=]/i.test(value)) {
-			if (++budget.nested > MAX_NESTED_CHECKS) return "an address too complex to check";
-			let nested: URL | undefined;
-			try {
-				// Resolved against the origin only, so "#x" or "?a=b" does not inherit this URL's own query.
-				nested = new URL(value, url.origin);
-			} catch {}
-			const found = nested && tokenIn(nested, depth + 1, budget);
-			if (found) return found;
-		}
-	}
-	for (const segment of url.pathname.split("/")) {
-		let decoded = segment;
+function carriesToken(url: URL): boolean {
+	let text = `${url.host}${url.pathname}${url.search}`;
+	for (let i = 0; i < 3 && text.includes("%"); i++) {
 		try {
-			decoded = decodeURIComponent(segment);
-		} catch {}
-		// Path parameters (";jsessionid=...") are checked like query parameters.
-		for (const piece of decoded.split(";")) {
-			const at = piece.indexOf("=");
-			const [name, value] = at === -1 ? ["", piece] : [piece.slice(0, at), piece.slice(at + 1)];
-			// The whole piece too: padded Base64 ("...Dw==") is not a name and a value.
-			if (pathTokenLike(piece) || pathTokenLike(value) || (name && (secretName(name) || tokenLike(value)))) return "a token in the path";
+			text = decodeURIComponent(text);
+		} catch {
+			break;
 		}
 	}
-	return undefined;
-}
-
-/** Resolve a host, giving up when the caller cancels or DNS is slow. */
-function resolveBounded(host: string, resolve: (host: string) => Promise<string[]>, signal?: AbortSignal): Promise<string[]> {
-	const deadline = signal ? AbortSignal.any([signal, AbortSignal.timeout(DNS_TIMEOUT_MS)]) : AbortSignal.timeout(DNS_TIMEOUT_MS);
-	return new Promise((ok, fail) => {
-		if (deadline.aborted) return fail(deadline.reason);
-		const stop = () => fail(deadline.reason);
-		deadline.addEventListener("abort", stop, { once: true });
-		resolve(host).then(ok, fail).finally(() => deadline.removeEventListener("abort", stop));
-	});
+	for (const [, name] of text.matchAll(/([\w.-]+)=/g)) if (SECRET_NAME.test(name.replace(/[-_.]/g, ""))) return true;
+	for (const [run] of text.matchAll(/[A-Za-z0-9]{16,}/g)) if (/[A-Za-z]/.test(run) && /\d/.test(run)) return true;
+	return /:\/\/[^/?#@\s]+@/.test(text) || /(?:[0-9a-f]-?){32,}/i.test(text);
 }
 
 /**
  * Why this address must not go to Parallel, or undefined when it may. Standard Parallel traffic is not zero data
  * retention, and a URL can carry a credential, so these are fetched directly instead: non-public hosts, addresses
- * with credentials or a token-like query string, and API or data URLs (Extract would rewrite them as prose).
+ * that seem to carry a credential, and API or data URLs (Extract would rewrite them as prose).
  */
 export async function skipParallel(
 	raw: string,
 	resolve: (host: string) => Promise<string[]> = resolveAll,
 	signal?: AbortSignal,
 ): Promise<string | undefined> {
-	let url: URL;
-	try {
-		url = new URL(raw);
-	} catch {
-		return "not a valid address";
-	}
+	const url = URL.parse(raw);
+	if (!url) return "not a valid address";
 	if (url.protocol !== "https:" && url.protocol !== "http:") return "not a web address";
 	if (url.username || url.password) return "credentials in the address";
 	if (url.port) return "a non-standard port";
@@ -291,20 +230,48 @@ export async function skipParallel(
 		return "a private host";
 	}
 	if (raw.length > MAX_CHECKED_URL) return "an address too long to check";
-	const token = tokenIn(url);
-	if (token) return token;
+	if (carriesToken(url)) return "a token in the address";
 	if (host.startsWith("api.") || /\/(?:api|graphql)(?:\/|$)/i.test(url.pathname) || DATA_FILE.test(url.pathname) || /^(?:json|xml|csv|rss)$/i.test(url.searchParams.get("format") ?? "")) {
 		return "an API or data address";
 	}
 	if (!isIP(host)) {
 		// Fail closed: a name that does not resolve here could be an internal one, and the direct fetch would fail on it too.
-		const addresses = await resolveBounded(host, resolve, signal).catch(() => undefined);
+		const addresses = await Promise.race([resolve(host), sleep(DNS_TIMEOUT_MS, undefined, { signal, ref: false })]).catch(() => undefined);
 		if (signal?.aborted) return "cancelled";
 		if (!addresses?.length) return "a host that did not resolve";
 		if (addresses.some(restrictedAddress)) return "a host on a private network";
 	}
 	return undefined;
 }
+
+/**
+ * A page read through Parallel Extract, or undefined when the caller should fetch it directly: Parallel is not set
+ * up, the address is kept away from it, or Parallel failed. Cancellation is rethrown. `log` gets one line.
+ */
+export async function readWithParallel(options: {
+	url: string;
+	maxChars: number;
+	parallel?: Parallel;
+	signal?: AbortSignal;
+	resolveHost?: (host: string) => Promise<string[]>;
+	log: (line: string) => void;
+}): Promise<string | undefined> {
+	const { url, parallel, signal, log } = options;
+	if (!parallel?.available()) return undefined;
+	const skip = await skipParallel(url, options.resolveHost, signal);
+	if (skip) return void log(`web_fetch: direct (${skip})`);
+	try {
+		const page = await parallel.extract(url, options.maxChars, signal);
+		log("web_fetch: Parallel Extract");
+		return `Read with Parallel Extract${page.title ? `: ${page.title}` : ""}\n\n${page.text}${page.cut ? `\n[cut at ${page.text.length} chars]` : ""}`;
+	} catch (error) {
+		if (signal?.aborted) throw error;
+		log(`web_fetch: direct, Parallel failed (${reason(error)})`);
+		return undefined;
+	}
+}
+
+const reason = (error: unknown) => String((error as Error)?.message ?? error).slice(0, 120);
 
 async function resolveAll(host: string): Promise<string[]> {
 	return (await lookup(host, { all: true, verbatim: true })).map((item) => item.address);
@@ -315,7 +282,7 @@ const PARALLEL_MIN = 0.7;
 const ROUTE_TIMEOUT_MS = 3000;
 
 /** Calibrated on live queries: lookups score near 0 for Parallel, shopping and research near 1. */
-export function engineQuestion(query: string) {
+function engineQuestion(query: string) {
 	return {
 		state: { search_query: query },
 		questions: {
@@ -331,7 +298,7 @@ export function engineQuestion(query: string) {
 	};
 }
 
-export type Engine = "brave" | "parallel";
+type Engine = "brave" | "parallel";
 
 /** Brave unless the decision model is confident the query wants Parallel. Never throws. */
 export async function chooseEngine(decider: Decider | undefined, query: string, signal?: AbortSignal, source = "web-search"): Promise<{ engine: Engine; note: string }> {
@@ -343,7 +310,7 @@ export async function chooseEngine(decider: Decider | undefined, query: string, 
 		const note = best ? `${best.label} ${best.p.toFixed(2)}` : "no answer";
 		return { engine: confident(answer, { parallel: PARALLEL_MIN }) === "parallel" ? "parallel" : "brave", note };
 	} catch (error) {
-		return { engine: "brave", note: `decision failed: ${String((error as Error)?.message ?? error).slice(0, 120)}` };
+		return { engine: "brave", note: `decision failed: ${reason(error)}` };
 	}
 }
 
@@ -378,7 +345,7 @@ export async function routedSearch(options: {
 	} catch (error) {
 		const other: Engine = route.engine === "parallel" ? "brave" : "parallel";
 		if (signal?.aborted || (other === "parallel" ? !parallel : !brave)) throw error;
-		log(`${other} after ${route.engine} failed (${String((error as Error)?.message ?? error).slice(0, 120)})`);
+		log(`${other} after ${route.engine} failed (${reason(error)})`);
 		return run(other);
 	}
 }

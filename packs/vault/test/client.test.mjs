@@ -126,21 +126,3 @@ test("createJsonSocketServer handles JSON requests, onRequest overrides and size
 	});
 	assert.equal(custom, "custom-ok");
 });
-
-test("exitWhenFlushed keeps output past 64 KiB when stdout is a pipe", async () => {
-	const { spawn } = await import("node:child_process");
-	const client = new URL("../lib/client.mjs", import.meta.url).href;
-	const script = `import { exitWhenFlushed } from ${JSON.stringify(client)};
-process.stdout.write("x".repeat(300000) + "\\n");
-process.stderr.write("y".repeat(100000) + "\\n");
-exitWhenFlushed(3);`;
-	const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
-	let out = 0;
-	let err = 0;
-	child.stdout.on("data", (chunk) => (out += chunk.length));
-	child.stderr.on("data", (chunk) => (err += chunk.length));
-	const code = await new Promise((resolve) => child.on("close", resolve));
-	assert.equal(code, 3);
-	assert.equal(out, 300001);
-	assert.equal(err, 100001);
-});

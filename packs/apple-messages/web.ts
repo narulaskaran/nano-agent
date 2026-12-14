@@ -4,15 +4,14 @@ import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import type { ComposeTool } from "../../src/compose.ts";
 import type { Decider } from "../../src/decide.ts";
-import { htmlToText } from "../../src/tools.ts";
-import { formatResults, type Parallel, restrictedAddress, routedSearch, type SearchResult, skipParallel } from "../../src/web.ts";
+import { BRAVE_SEARCH_URL, braveSearch, htmlToText } from "../../src/tools.ts";
+import { formatResults, type Parallel, readWithParallel, restrictedAddress, routedSearch } from "../../src/web.ts";
 
 /**
  * The only two tools a chat draft may use: web search and fetching a public page. Both are read-only GETs with no cookies, no
  * credentials and no way to reach anything but the public internet. Their results are untrusted text for the model to read.
  */
 
-const SEARCH_URL = "https://api.search.brave.com/res/v1/web/search";
 const TIMEOUT_MS = 15_000;
 const MAX_BYTES = 1024 * 1024;
 const MAX_CHARS = 8000;
@@ -28,7 +27,7 @@ export interface WebPolicy {
 	searchUrl: string;
 	timeoutMs: number;
 }
-const DEFAULT_POLICY: WebPolicy = { blocked: restrictedAddress, ports: [80, 443], searchUrl: SEARCH_URL, timeoutMs: TIMEOUT_MS };
+const DEFAULT_POLICY: WebPolicy = { blocked: restrictedAddress, ports: [80, 443], searchUrl: BRAVE_SEARCH_URL, timeoutMs: TIMEOUT_MS };
 
 class Refused extends Error {}
 
@@ -100,16 +99,6 @@ export async function publicFetch(rawUrl: string, signal: AbortSignal, policy: W
 	}
 }
 
-async function search(query: string, count: number, key: string, signal: AbortSignal, policy: WebPolicy): Promise<SearchResult[]> {
-	const url = new URL(policy.searchUrl);
-	url.searchParams.set("q", query.slice(0, 300));
-	url.searchParams.set("count", String(count));
-	const response = await fetch(url, { signal, redirect: "error", headers: { accept: "application/json", "x-subscription-token": key } });
-	if (!response.ok) throw new Error(`HTTP ${response.status}`);
-	const data = (await response.json()) as { web?: { results?: { title?: string; url?: string; description?: string; age?: string }[] } };
-	return (data.web?.results ?? []).map((item) => ({ title: item.title ?? "", url: item.url ?? "", snippet: htmlToText(item.description ?? ""), ...(item.age ? { age: item.age } : {}) }));
-}
-
 function stringArg(args: Record<string, unknown>, name: string, max: number): string {
 	const value = args[name];
 	if (typeof value !== "string" || !value.trim() || value.length > max) throw new Error(`${name} must be a short string`);
@@ -128,7 +117,7 @@ export function webTools(braveApiKey: string | undefined, policy: Partial<WebPol
 	const log = (line: string) => console.error(`nano: Apple Messages ${line}`);
 	const tools: ComposeTool[] = [];
 	if (braveApiKey || parallel) {
-		const brave = braveApiKey ? (query: string, count: number, signal?: AbortSignal) => search(query, count, braveApiKey, limit(signal ?? new AbortController().signal), rules) : undefined;
+		const brave = braveApiKey ? (query: string, count: number, signal?: AbortSignal) => braveSearch(query, count, braveApiKey, limit(signal ?? new AbortController().signal), rules.searchUrl) : undefined;
 		tools.push({
 			name: "web_search",
 			description: "Search the public web. Returns titles, URLs and snippets.",
@@ -154,19 +143,8 @@ export function webTools(braveApiKey: string | undefined, policy: Partial<WebPol
 		parameters: { type: "object", properties: { url: { type: "string" } }, required: ["url"], additionalProperties: false },
 		async run(args, signal) {
 			const url = stringArg(args, "url", 2000);
-			if (parallel) {
-				const skip = await skipParallel(url, options.resolveHost, signal);
-				if (!skip) {
-					try {
-						const page = await parallel.extract(url, MAX_CHARS, signal);
-						log("web_fetch: Parallel Extract");
-						return `Read with Parallel Extract${page.title ? `: ${page.title}` : ""}\n\n${page.text}${page.cut ? `\n[cut at ${MAX_CHARS} characters]` : ""}`;
-					} catch (error) {
-						if (signal.aborted) throw error;
-						log(`web_fetch: direct, Parallel failed (${(error as Error)?.message ?? error})`);
-					}
-				} else log(`web_fetch: direct (${skip})`);
-			}
+			const page = await readWithParallel({ url, maxChars: MAX_CHARS, parallel, signal, resolveHost: options.resolveHost, log });
+			if (page) return page;
 			const bounded = limit(signal);
 			try {
 				return await publicFetch(url, bounded, rules);

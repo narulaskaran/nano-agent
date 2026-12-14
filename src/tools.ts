@@ -10,7 +10,7 @@ import { chooseModel, completeText, getMainModel } from "./models.ts";
 import { DEFAULT_PDF_DPI, DEFAULT_PDF_PAGES, MAX_PDF_DPI, MAX_PDF_PAGES, MIN_PDF_DPI, viewPdf } from "./pdf.ts";
 import { cronMatches, type Job, parseLocalTime, type Scheduler } from "./scheduler.ts";
 import { workspaceDir } from "./session.ts";
-import { formatResults, type Parallel, routedSearch, type SearchResult, sharedParallel, skipParallel } from "./web.ts";
+import { formatResults, type Parallel, readWithParallel, routedSearch, type SearchResult, sharedParallel } from "./web.ts";
 
 export const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} });
 
@@ -157,19 +157,21 @@ async function directFetch(url: string, max: number, signal?: AbortSignal): Prom
 	return `HTTP ${response.status} ${type}\n\n${body}`;
 }
 
-async function braveSearch(query: string, count: number, key: string, signal?: AbortSignal): Promise<SearchResult[]> {
-	const url = new URL("https://api.search.brave.com/res/v1/web/search");
+export const BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search";
+
+/** Brave web search, for main Nano and side chats. `endpoint` is overridden by tests only. */
+export async function braveSearch(query: string, count: number, key: string, signal?: AbortSignal, endpoint = BRAVE_SEARCH_URL): Promise<SearchResult[]> {
+	const url = new URL(endpoint);
 	url.searchParams.set("q", query);
 	url.searchParams.set("count", String(count));
 	const response = await fetch(url, {
 		signal: signal ?? AbortSignal.timeout(20_000),
+		redirect: "error",
 		headers: { accept: "application/json", "x-subscription-token": key },
 	});
 	if (!response.ok) throw new Error(`Search failed: HTTP ${response.status}`);
-	const data = (await response.json()) as {
-		web?: { results?: { title: string; url: string; description?: string; age?: string }[] };
-	};
-	return (data.web?.results ?? []).map((r) => ({ title: r.title, url: r.url, snippet: htmlToText(r.description ?? ""), ...(r.age ? { age: r.age } : {}) }));
+	const data = (await response.json()) as { web?: { results?: { title?: string; url?: string; description?: string; age?: string }[] } };
+	return (data.web?.results ?? []).map((r) => ({ title: r.title ?? "", url: r.url ?? "", snippet: htmlToText(r.description ?? ""), ...(r.age ? { age: r.age } : {}) }));
 }
 
 /**
@@ -355,20 +357,8 @@ export function nanoTools(
 			}),
 			async execute(_id, params, signal) {
 				const max = params.max_chars ?? 20_000;
-				if (parallel.available()) {
-					const skip = await skipParallel(params.url, extra.resolveHost, signal);
-					if (!skip) {
-						try {
-							const page = await parallel.extract(params.url, max, signal);
-							log("web_fetch: Parallel Extract");
-							return text(`Read with Parallel Extract${page.title ? `: ${page.title}` : ""}\n\n${page.text}${page.cut ? `\n[cut at ${page.text.length} chars]` : ""}`);
-						} catch (error) {
-							if (signal?.aborted) throw error;
-							log(`web_fetch: direct, Parallel failed (${(error as Error)?.message ?? error})`);
-						}
-					} else log(`web_fetch: direct (${skip})`);
-				}
-				return text(await directFetch(params.url, max, signal));
+				const page = await readWithParallel({ url: params.url, maxChars: max, parallel, signal, resolveHost: extra.resolveHost, log });
+				return text(page ?? (await directFetch(params.url, max, signal)));
 			},
 		});
 
