@@ -214,6 +214,12 @@ function publicTools(key: string | undefined, privateContext: () => string[], we
 	}));
 }
 
+/** The fallback reply is sent without the cause, so the cause goes to the log. */
+function unavailable(job: ReplyJob, step: string, error: unknown): DraftOutcome {
+	console.warn(`nano: Apple Messages ${step} failed for message ${job.id}: ${((error as Error)?.message ?? String(error)).slice(0, 200)}`);
+	return { text: UNAVAILABLE, kind: "unavailable" };
+}
+
 export async function draftReply(
 	job: ReplyJob, notes: MemoryNote[], db: DatabaseSync, ctx: PackServiceContext, signal: AbortSignal, active: () => boolean,
 ): Promise<DraftOutcome | undefined> {
@@ -229,9 +235,8 @@ export async function draftReply(
 				!await checkDraft(replyCheck(job.body, true, body, [context, images, pending?.task].filter(Boolean).join("\n")), ctx, signal));
 			if (!active()) return;
 			if (text) return { text, kind: "answer" };
-		} catch {
-			console.warn(`nano: Apple Messages reminder not set for message ${job.id}`);
-			return { text: UNAVAILABLE, kind: "unavailable" };
+		} catch (error) {
+			return unavailable(job, "reminder", error);
 		}
 	}
 	const memory = notes.map((note) => `${speakerLabel(job.chat, note.actor, Boolean(note.owner))}: ${note.fact}`).join("\n").slice(0, 3000);
@@ -244,21 +249,21 @@ export async function draftReply(
 	let draft: string;
 	try {
 		draft = cleanDraft(await ctx.compose(REPLY_SYSTEM, input, signal, { tools }));
-	} catch {
-		return { text: UNAVAILABLE, kind: "unavailable" };
+	} catch (error) {
+		return unavailable(job, "draft", error);
 	}
 	for (let pass = 0; ; pass++) {
 		if (!active()) return;
 		if (!draft || draft === "NO_REPLY") {
-			return draft ? { text: DECLINE, kind: "decline", reason: "policy" } : { text: UNAVAILABLE, kind: "unavailable" };
+			return draft ? { text: DECLINE, kind: "decline", reason: "policy" } : unavailable(job, "draft", new Error("the model returned no text"));
 		}
 		const evidence = [...new Set(seen)].filter(Boolean).join("\n").slice(-12_000);
 		let violation: Violation | undefined;
 		try {
 			violation = privatePattern(draft) ? { reason: "private_data", fixable: true }
 				: await checkDraft(replyCheck(job.body, Boolean(job.owner), draft, evidence), ctx, signal);
-		} catch {
-			return { text: UNAVAILABLE, kind: "unavailable" };
+		} catch (error) {
+			return unavailable(job, "draft check", error);
 		}
 		if (!violation) return { text: draft, kind: "answer" };
 		if (pass || !violation.fixable) return { text: DECLINE, kind: "decline", reason: violation.reason };
@@ -267,8 +272,8 @@ export async function draftReply(
 				original_request: JSON.parse(input), context_used: evidence, blocked_draft: draft,
 				rewrite_instruction: `Remove the identified issue: ${violationDescription(violation.reason)}`,
 			}), signal));
-		} catch {
-			return { text: UNAVAILABLE, kind: "unavailable" };
+		} catch (error) {
+			return unavailable(job, "rewrite", error);
 		}
 		if (draft === "NO_REPLY") return { text: DECLINE, kind: "decline", reason: violation.reason };
 	}

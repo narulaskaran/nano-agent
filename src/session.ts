@@ -10,6 +10,7 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type { Config } from "./config.ts";
+import { retryPolicy } from "./models.ts";
 import { skillPaths } from "./packs.ts";
 
 export const workspaceDir = (config: Config) => join(config.dataDir, "workspace");
@@ -48,7 +49,7 @@ export async function createNanoSession(options: {
 		thinkingLevel: config.thinking,
 		modelRuntime: options.modelRuntime,
 		resourceLoader: loader,
-		settingsManager: SettingsManager.inMemory({ compaction: { enabled: true }, steeringMode: "all" }),
+		settingsManager: SettingsManager.inMemory({ compaction: { enabled: true }, steeringMode: "all", retry: retryPolicy(config) }),
 		sessionManager: options.resume ? SessionManager.open(options.resume) : SessionManager.create(cwd, options.sessionsDir),
 	});
 	await session.bindExtensions({});
