@@ -6,7 +6,7 @@ import type { Channel } from "./channel.ts";
 import { type Config, currentTimezone } from "./config.ts";
 import { createDecider, type Decider } from "./decide.ts";
 import { ask, askLocal, type ChatFn } from "./local.ts";
-import { chooseModel, completeText, getMainModel } from "./models.ts";
+import { chooseModel, completeText, getMainModel, retryPolicy } from "./models.ts";
 import { DEFAULT_PDF_DPI, DEFAULT_PDF_PAGES, MAX_PDF_DPI, MAX_PDF_PAGES, MIN_PDF_DPI, viewPdf } from "./pdf.ts";
 import { cronMatches, type Job, parseLocalTime, type Scheduler } from "./scheduler.ts";
 import { workspaceDir } from "./session.ts";
@@ -40,7 +40,7 @@ function mainChat(config: Config, modelRuntime: ModelRuntime): ChatFn {
 		const model = getMainModel(config, modelRuntime);
 		if (!model) return { status: 404, text: "main model not found" };
 		const [system, ...rest] = messages;
-		const reply = await completeText(modelRuntime, model, system?.content, rest.map((m) => m.content), { maxTokens: 2048, signal });
+		const reply = await completeText(modelRuntime, model, system?.content, rest.map((m) => m.content), { maxTokens: 2048, signal }, retryPolicy(config));
 		if (reply.error) return { status: 500, text: reply.error };
 		return { status: 200, text: reply.text };
 	};

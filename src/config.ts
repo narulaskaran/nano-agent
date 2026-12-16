@@ -25,6 +25,12 @@ export interface Config {
 	thinking: "off" | "minimal" | "low" | "medium" | "high";
 	/** OpenRouter upstream providers to try in order. Empty leaves routing to OpenRouter. */
 	openRouterProviders: string[];
+	/**
+	 * Backoff for transient model errors (429, 5xx, timeouts): `retries` waits of `baseMs`, doubling each time.
+	 * Shared by conversations, background tasks and one-shot calls such as replies in other chats. The default
+	 * waits 2, 4, 8 and 16 s, about 30 s in all: provider rate limits have come in bursts of about 20 s.
+	 */
+	modelRetry: { retries: number; baseMs: number };
 	/** Hours of silence after which the next message starts a fresh context window. */
 	idleHours: number;
 	/**
@@ -118,6 +124,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 		modelId: rest.join("/"),
 		thinking,
 		openRouterProviders: list(env.NANO_OPENROUTER_PROVIDERS),
+		modelRetry: {
+			retries: Math.max(0, Math.floor(Number(env.NANO_MODEL_RETRIES ?? 4))),
+			baseMs: Math.max(0, Number(env.NANO_MODEL_RETRY_BASE_MS ?? 2000)),
+		},
 		idleHours: Number(env.NANO_IDLE_HOURS ?? 4),
 		inbound: (env.NANO_INBOUND?.trim().toLowerCase() || "interrupt") as Config["inbound"],
 		router: flagEnabled(env.NANO_ROUTER),
@@ -140,6 +150,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 	if (!config.modelId) problems.push("NANO_MODEL must look like provider/model-id");
 	if (Boolean(env.NANO_LOCAL_MODEL?.trim()) !== Boolean(env.NANO_LOCAL_BASE_URL?.trim())) {
 		problems.push("NANO_LOCAL_MODEL and NANO_LOCAL_BASE_URL must be set together");
+	}
+	if (!Number.isFinite(config.modelRetry.retries) || !Number.isFinite(config.modelRetry.baseMs)) {
+		problems.push("NANO_MODEL_RETRIES and NANO_MODEL_RETRY_BASE_MS must be numbers");
 	}
 	if (!INBOUND_MODES.includes(config.inbound)) problems.push(`NANO_INBOUND must be one of: ${INBOUND_MODES.join(", ")}`);
 	if (config.local && !(config.local.contextWindow > 0)) problems.push("NANO_LOCAL_CONTEXT must be a number of tokens");
