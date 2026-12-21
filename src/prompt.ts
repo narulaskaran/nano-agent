@@ -29,7 +29,7 @@ function fileSections(dir: string, names: string[], cap: number): string {
 	return names.map((name) => {
 		const body = readIfExists(join(dir, name))?.trim();
 		if (!body) return "";
-		const cut = body.length > cap ? `\n(cut here; read ${name} for the rest)` : "";
+		const cut = body.length > cap ? `\n(cut here; read ${join(dir, name)} for the rest)` : "";
 		return `### ${name}\n${body.slice(0, cap)}${cut}`;
 	}).filter(Boolean).join("\n\n");
 }
@@ -67,8 +67,8 @@ export function buildSystemPrompt(config: Config, worker?: { private: boolean })
 		parts.push(fill(FIRST_RUN));
 	}
 
-	// Last, so the hourly-regenerated KB index changes the least of the cached prefix.
+	// Last, so a change to a KB entry file invalidates the least of the cached prefix.
 	const kbStart = fileSections(config.kbDir, KB_START_FILES, KB_START_CAP);
-	if (kbStart) parts.push(`## Knowledge base start (${config.kbDir}; already loaded, do not re-read)\n${kbStart}`);
+	if (kbStart) parts.push(`## Knowledge base start (${config.kbDir}; already loaded, do not re-read unless cut)\n${kbStart}`);
 	return parts.join("\n\n");
 }
