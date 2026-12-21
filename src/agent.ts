@@ -19,6 +19,7 @@ import { listSkills } from "./skills.ts";
 import { taskTools } from "./task-tools.ts";
 import { isSilent, type TaskManager } from "./tasks.ts";
 import { nanoTools } from "./tools.ts";
+import { isTransient } from "./transient.ts";
 
 interface SpaceState {
 	sessionFile?: string;
@@ -629,7 +630,11 @@ export class Conversation {
 
 	private sayAssistant(text: string, error?: string): void {
 		if (text) void this.say(text);
-		else if (error) void this.say(`I hit an error talking to the model: ${error.slice(0, 200)}`);
+		else if (error && isTransient(error)) {
+			// Retries are spent by now (config.modelRetry); the raw provider text means nothing in a chat.
+			console.error("nano: model error after retries:", error.slice(0, 300));
+			void this.say("The model is overloaded or rate-limited and still failing after retries. Try again in a minute.");
+		} else if (error) void this.say(`I hit an error talking to the model: ${error.slice(0, 200)}`);
 	}
 
 	private async say(text: string): Promise<void> {

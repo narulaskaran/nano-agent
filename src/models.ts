@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import { type Api, type AssistantMessage, type Context, type Model, type RetryPolicy, retryAssistantCall } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { refreshProviderSettings } from "./provider-settings.ts";
 import { type Config, type LocalModel, MAX_OUTPUT_TOKENS } from "./config.ts";
@@ -46,6 +46,29 @@ export function getBackgroundModel(config: Config, runtime: ModelRuntime): Model
 	return model && capOutput(withProviderOrder(config, model));
 }
 
+/** The backoff for transient model errors (config.modelRetry), in Pi's terms. */
+export function retryPolicy(config: Pick<Config, "modelRetry">): RetryPolicy {
+	const { retries, baseMs } = config.modelRetry;
+	return { enabled: retries > 0, maxRetries: retries, baseDelayMs: baseMs };
+}
+
+/**
+ * One model call outside a session, retried with backoff on a transient error (429, 5xx, timeout) the way a
+ * session retries its turns. Errors that will not clear on their own, such as an exhausted quota, fail at once.
+ */
+export function completeWithRetry(
+	runtime: ModelRuntime,
+	model: Model<Api>,
+	context: Context,
+	options: { maxTokens?: number; signal?: AbortSignal },
+	policy: RetryPolicy | undefined,
+): Promise<AssistantMessage> {
+	return retryAssistantCall(() => runtime.completeSimple(model, context, options), policy, options.signal, {
+		onRetryScheduled: (attempt, max, delayMs, error) =>
+			console.error(`nano: ${model.id} call failed (${error.slice(0, 160)}); retry ${attempt}/${max} in ${Math.round(delayMs / 1000)}s`),
+	});
+}
+
 /** One plain completion: a system prompt and user turns, with no tools or session. */
 export async function completeText(
 	runtime: ModelRuntime,
@@ -53,11 +76,14 @@ export async function completeText(
 	systemPrompt: string | undefined,
 	userTurns: string[],
 	options: { maxTokens?: number; signal?: AbortSignal },
+	policy?: RetryPolicy,
 ): Promise<{ text: string; error?: string }> {
-	const reply = await runtime.completeSimple(
+	const reply = await completeWithRetry(
+		runtime,
 		model,
 		{ systemPrompt, messages: userTurns.map((content) => ({ role: "user" as const, content, timestamp: Date.now() })) },
 		options,
+		policy,
 	);
 	const text = reply.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("").trim();
 	return { text, error: reply.stopReason === "error" ? (reply.errorMessage ?? "model error") : undefined };
