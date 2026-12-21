@@ -26,3 +26,20 @@ test("SOUL.md is optional and is reread for conversation prompts only", (t) => {
 	assert.ok(!buildSystemPrompt(config, { private: false }).includes(preference));
 	assert.ok(!buildSystemPrompt(config, { private: true }).includes(preference));
 });
+
+test("the KB's INDEX.md and WORKFLOW.md are loaded into every prompt, capped", (t) => {
+	const dataDir = mkdtempSync(join(tmpdir(), "nano-prompt-"));
+	t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+	const config = loadConfig({ NANO_CHANNEL: "stdin", NANO_DATA_DIR: dataDir, NANO_PACKS: "core" });
+	assert.ok(!buildSystemPrompt(config).includes("## Knowledge base start"));
+
+	writeFileSync(join(config.kbDir, "INDEX.md"), "# Knowledge Index\n- [travel/](travel/index.md) — trips\n");
+	const prompt = buildSystemPrompt(config);
+	assert.ok(prompt.includes("### INDEX.md\n# Knowledge Index"));
+	assert.ok(!prompt.includes("### WORKFLOW.md"));
+
+	writeFileSync(join(config.kbDir, "WORKFLOW.md"), "x".repeat(5000) + "TAIL");
+	const capped = buildSystemPrompt(config);
+	assert.ok(!capped.includes("TAIL"));
+	assert.ok(capped.includes("(cut here; read WORKFLOW.md for the rest)"));
+});
