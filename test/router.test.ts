@@ -35,7 +35,7 @@ const text = (context: { messages: readonly unknown[] }) => JSON.stringify(conte
 const settle = () => new Promise((r) => setTimeout(r, 1800));
 
 test("a message that only closes the exchange gets no model turn, and the next turn knows it was said", async () => {
-	const decider = fakeDecisionModel({ "thanks!": { reply: ["none", 0.96] } });
+	const decider = fakeDecisionModel({ "thanks!": { reply: ["none", 1] } });
 	const nano = await scriptedConversation({ packs: "core", decisionTransport: decider.transport });
 	nano.script([() => fauxAssistantMessage(fauxText("Booked: Friday at 8."))]);
 	nano.say("book the table for friday");
@@ -60,7 +60,7 @@ test("a message that only closes the exchange gets no model turn, and the next t
 });
 
 test("an unsure or failed decision gets a normal turn", async () => {
-	const decider = fakeDecisionModel({ ok: { reply: ["none", 0.7] }, "ok then": "fail" });
+	const decider = fakeDecisionModel({ ok: { reply: ["none", 0.99] }, "ok then": "fail" });
 	const nano = await scriptedConversation({ packs: "core", decisionTransport: decider.transport });
 	nano.script([() => fauxAssistantMessage(fauxText("Done."))]);
 	nano.say("ok");
@@ -213,7 +213,7 @@ test("a lasting fact gets a note to save it, and a message about a running task 
 });
 
 test("with background filing, a lasting fact is queued, the turn is told not to write it, and it is released when the turn ends", async () => {
-	const decider = fakeDecisionModel({ "I'm vegetarian now": { remember: ["yes", 0.93] }, "thanks, and I moved to Lisbon": { remember: ["yes", 0.93], reply: ["none", 0.97] } });
+	const decider = fakeDecisionModel({ "I'm vegetarian now": { remember: ["yes", 0.93] }, "thanks, and I moved to Lisbon": { remember: ["yes", 0.93], reply: ["none", 1] } });
 	const queued: { payload: { source: string; text?: string }; dedupe: string; dueAt?: number }[] = [];
 	const released: string[] = [];
 	const capture = {

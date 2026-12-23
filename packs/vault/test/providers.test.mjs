@@ -321,7 +321,7 @@ test("decisions follow an OpenRouter main connection, send only decision fields,
 	let data = saveProvider(emptyStore(), form("router", { baseUrl: "https://openrouter.ai/api/v1" }));
 	data = saveRoles(data, { main_provider: "router", main_model: "owner-model" });
 	let seen;
-	const answer = { model: "typesafe/jev-1.14", answers: { a: { type: "noul", noul: 0.9 } } };
+	const answer = { model: "typesafe/jev-1.16", answers: { a: { type: "noul", noul: 0.9 } } };
 	const result = await runRole(
 		data,
 		"decide",
@@ -335,7 +335,7 @@ test("decisions follow an OpenRouter main connection, send only decision fields,
 	assert.equal(seen.p.id, "router");
 	assert.equal(seen.path, "/systemone");
 	assert.deepEqual(seen.body, {
-		model: "typesafe/jev-1.14",
+		model: "typesafe/jev-1.16",
 		state: "text",
 		questions: { a: { type: "noul", instructions: "Is it?" } },
 		provider: { zdr: true, data_collection: "deny" },

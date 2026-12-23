@@ -17,7 +17,7 @@ export const ROLES = {
 	decide: "Decisions",
 };
 /** Decision model used when decisions are unset and the main conversation's connection is OpenRouter. */
-export const DECIDE_MODEL = "typesafe/jev-1.14";
+export const DECIDE_MODEL = "typesafe/jev-1.16";
 export const FORMATS = {
 	openai: "OpenAI-compatible",
 	anthropic: "Anthropic Messages",
