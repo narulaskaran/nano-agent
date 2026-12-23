@@ -11,7 +11,7 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from receiver import Receiver, ombi_message
+from receiver import Receiver, budget_buddy_message, ombi_message
 
 
 def svix_headers(secret_bytes, body, *, msg_id="msg_1", ts=None):
@@ -26,7 +26,7 @@ def svix_headers(secret_bytes, body, *, msg_id="msg_1", ts=None):
 
 
 class WebhookTest(unittest.TestCase):
-    def start_server(self, agentmail=None):
+    def start_server(self, agentmail=None, budget_buddy=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         spool = Path(temporary.name) / "spool"
@@ -35,6 +35,7 @@ class WebhookTest(unittest.TestCase):
         server.spool = spool
         server.token = b"a" * 64
         server.agentmail = agentmail
+        server.budget_buddy = budget_buddy
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
@@ -84,6 +85,58 @@ class WebhookTest(unittest.TestCase):
         self.assertNotEqual(ombi_message(event)[0], ombi_message({**event, "type": "TV Show"})[0])
         # AgentMail route is disabled until configured.
         self.assertEqual(self.send(f"{base}/webhooks/agentmail-inbound", b"{}", {}), 404)
+
+    def test_budget_buddy_verifies_its_signature_and_queues_one_plain_message(self):
+        secret_bytes = b"0123456789abcdef0123456789abcdef"
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        secret_file = Path(temporary.name) / "secret"
+        secret_file.write_text("wh" + "sec_" + base64.b64encode(secret_bytes).decode("ascii") + "\n")
+        _, spool, base = self.start_server(budget_buddy=secret_file)
+        url = f"{base}/webhooks/budget-buddy"
+
+        def post(event, key=secret_bytes, **options):
+            body = event if isinstance(event, bytes) else json.dumps(event).encode()
+            signed = svix_headers(key, body, **options)
+            return self.send(url, body, {name.replace("svix-", "webhook-"): v for name, v in signed.items()})
+
+        event = {"type": "charge.missed", "kind": "task", "data": {
+            "merchant": "Example\n Power", "amountCents": 123456, "dueDate": "2026-03-05", "possibleMatches": 0,
+        }}
+        self.assertEqual(post(event, key=b"wrong" * 6), 401)
+        self.assertEqual(post(event, ts=int(time.time()) - 600), 401)
+        self.assertEqual(self.send(url, json.dumps(event).encode(), {}), 401)
+        self.assertEqual(post(b"[]"), 400)
+        self.assertEqual(post(b"x" * 17000), 413)
+        self.assertEqual(post({"type": "charge.missed", "data": {**event["data"], "amountCents": 1.5}}), 400)
+        self.assertEqual(post({"type": "charge.missed", "data": {**event["data"], "dueDate": "soon"}}), 400)
+        self.assertEqual(post({"type": "something.new", "data": {}}), 204)
+        self.assertEqual(list(spool.iterdir()), [])
+
+        self.assertEqual(post(event, msg_id="one"), 204)
+        self.assertEqual(post(event, msg_id="one"), 204)
+        pending, = spool.glob("*.json")
+        self.assertEqual(json.loads(pending.read_text()), {
+            "kind": "message",
+            "text": "Example Power never arrived: $1,234.56 was due Mar 5, and the bank hasn't shown it.",
+        })
+        self.assertEqual(post(event, msg_id="../../two"), 204)
+        self.assertEqual(len(list(spool.iterdir())), 2)
+
+        # Off until it is given a secret.
+        _, _, unset = self.start_server()
+        self.assertEqual(self.send(f"{unset}/webhooks/budget-buddy", b"{}", {}), 404)
+
+    def test_budget_buddy_words(self):
+        data = {"merchant": "x" * 300, "amountCents": 5, "dueDate": "2026-12-31", "possibleMatches": 2}
+        text = budget_buddy_message({"type": "charge.missed", "data": data})
+        self.assertIn("$0.05 was due Dec 31", text)
+        self.assertTrue(text.endswith("might be it."))
+        self.assertLess(len(text), 220)
+        self.assertEqual(
+            budget_buddy_message({"type": "connection.broken", "data": {"name": None}}),
+            "A bank has been out of reach for a day. Open Connections in Budget Buddy to fix it.",
+        )
 
     def test_agentmail_verifies_svix_signature_filters_inbox_and_touches_trigger(self):
         secret_bytes = b"0123456789abcdef0123456789abcdef"

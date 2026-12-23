@@ -39,5 +39,13 @@ same receiver, pass `--agentmail-secret-file <secret>`,
 `--agentmail-inbox-file <inbox>` and `--agentmail-trigger-file <path>`. Each
 verified `message.received` delivery for that inbox touches the trigger file.
 
+To accept [Budget Buddy](https://github.com/narulaskaran/budget-buddy) alerts on
+`/webhooks/budget-buddy`, pass `--budget-buddy-secret-file <secret>`. In Budget
+Buddy, open Settings, then Alerts, add this receiver's address, and save the
+signing secret it shows to that file. The file is read on every request, so a new
+secret needs no restart. A charge that never arrived, a bank out of reach for a
+day and a test each become one plain owner message with fixed words; other event
+types are acknowledged and ignored.
+
 Run the receiver tests with
 `python3 -m unittest discover -s packs/webhooks -p 'test_*.py'`.

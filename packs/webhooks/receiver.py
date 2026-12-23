@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 import time
+from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -39,6 +40,40 @@ def ombi_message(event):
     return event_id, {"kind": "message", "text": text}
 
 
+def one_line(value, limit):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid text")
+    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def budget_buddy_message(event):
+    """The owner's text for one event, or None for a type this version doesn't know."""
+    kind = event.get("type")
+    data = event.get("data")
+    if not isinstance(data, dict):
+        raise ValueError("Invalid data")
+    if kind == "webhook.test":
+        return "Budget Buddy test: alerts reach you here."
+    if kind == "charge.missed":
+        cents = data.get("amountCents")
+        if type(cents) is not int or not 0 < cents <= 10**12:
+            raise ValueError("Invalid amount")
+        due = date.fromisoformat(one_line(data.get("dueDate"), 10))
+        merchant = one_line(data.get("merchant"), 80)
+        text = (
+            f"{merchant} never arrived: ${cents // 100:,}.{cents % 100:02d} was due {due:%b} {due.day}, "
+            "and the bank hasn't shown it."
+        )
+        if data.get("possibleMatches"):
+            text += " Budget Buddy has a charge that might be it."
+        return text
+    if kind == "connection.broken":
+        name = one_line(data.get("name") or "A bank", 80)
+        return f"{name} has been out of reach for a day. Open Connections in Budget Buddy to fix it."
+    return None
+
+
 def enqueue(spool, event_id, message):
     pending = spool / f"{event_id}.json"
     if pending.exists() or pending.with_suffix(".done").exists():
@@ -60,10 +95,10 @@ def enqueue(spool, event_id, message):
     return True
 
 
-def verify_svix(headers, body, secret_file, *, now=None):
-    message_id = headers.get("svix-id")
-    timestamp = headers.get("svix-timestamp")
-    signatures = headers.get("svix-signature")
+def verify_svix(headers, body, secret_file, *, now=None, names="svix"):
+    message_id = headers.get(f"{names}-id")
+    timestamp = headers.get(f"{names}-timestamp")
+    signatures = headers.get(f"{names}-signature")
     if not message_id or not timestamp or not signatures:
         return False
     try:
@@ -98,6 +133,8 @@ class Receiver(BaseHTTPRequestHandler):
             return self.handle_ombi()
         if self.path == "/webhooks/agentmail-inbound" and getattr(self.server, "agentmail", None):
             return self.handle_agentmail()
+        if self.path == "/webhooks/budget-buddy" and getattr(self.server, "budget_buddy", None):
+            return self.handle_budget_buddy()
         return self.finish_request(404)
 
     def handle_ombi(self):
@@ -168,7 +205,49 @@ class Receiver(BaseHTTPRequestHandler):
         return self.finish_request(200)
 
 
-def serve(bind, port, spool, token, agentmail=None):
+    def handle_budget_buddy(self):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            return self.finish_request(400)
+        if not 0 < length <= MAX_BODY:
+            return self.finish_request(413 if length > MAX_BODY else 400)
+        try:
+            body = self.rfile.read(length)
+        except TimeoutError:
+            return self.finish_request(400)
+        # Signed as standardwebhooks.com describes: Svix's scheme under its own header names.
+        try:
+            if len(body) != length or not verify_svix(
+                self.headers, body, self.server.budget_buddy, names="webhook"
+            ):
+                return self.finish_request(401)
+        except OSError:
+            print("budget-buddy: secret read failed", flush=True)
+            return self.finish_request(503)
+        try:
+            event = json.loads(body)
+            if not isinstance(event, dict):
+                raise ValueError("Invalid event")
+            text = budget_buddy_message(event)
+        except (ValueError, RecursionError):
+            return self.finish_request(400)
+        if text is None:
+            outcome = "ignored"
+        else:
+            # A retry keeps its id, so it is the same file.
+            event_id = "budget-buddy-" + hashlib.sha256(self.headers["webhook-id"].encode()).hexdigest()
+            try:
+                queued = enqueue(self.server.spool, event_id, {"kind": "message", "text": text})
+            except OSError:
+                print("budget-buddy: queue write failed", flush=True)
+                return self.finish_request(503)
+            outcome = "queued" if queued else "duplicate"
+        print(f"budget-buddy: {outcome}", flush=True)
+        return self.finish_request(204)
+
+
+def serve(bind, port, spool, token, agentmail=None, budget_buddy=None):
     if len(token) < 32:
         raise ValueError("Use a random token of at least 32 bytes")
     if not spool.is_dir() or not os.access(spool, os.W_OK):
@@ -177,6 +256,7 @@ def serve(bind, port, spool, token, agentmail=None):
         server.spool = spool
         server.token = token
         server.agentmail = agentmail
+        server.budget_buddy = budget_buddy
         server.serve_forever()
 
 
@@ -189,6 +269,7 @@ if __name__ == "__main__":
     parser.add_argument("--agentmail-secret-file", type=Path)
     parser.add_argument("--agentmail-inbox-file", type=Path)
     parser.add_argument("--agentmail-trigger-file", type=Path)
+    parser.add_argument("--budget-buddy-secret-file", type=Path)
     args = parser.parse_args()
     am_args = (args.agentmail_secret_file, args.agentmail_inbox_file, args.agentmail_trigger_file)
     if any(am_args) and not all(am_args):
@@ -202,4 +283,4 @@ if __name__ == "__main__":
         if all(am_args)
         else None
     )
-    serve(args.bind, args.port, args.spool, args.token_file.read_bytes().strip(), agentmail=agentmail)
+    serve(args.bind, args.port, args.spool, args.token_file.read_bytes().strip(), agentmail=agentmail, budget_buddy=args.budget_buddy_secret_file)
