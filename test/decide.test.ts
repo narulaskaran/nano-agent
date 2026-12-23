@@ -84,7 +84,7 @@ test("without the vault or a decision URL, decisions go to OpenRouter with the d
 	const seen = await sentBy(decisionTransport({ OPENROUTER_API_KEY: "fixture-key" }));
 	assert.equal(seen.url, "https://openrouter.ai/api/v1/systemone");
 	assert.equal(seen.headers.authorization, "Bearer fixture-key");
-	assert.deepEqual(seen.body, { model: "typesafe/jev-1.14", ...request, provider: ZDR });
+	assert.deepEqual(seen.body, { model: "typesafe/jev-1.16", ...request, provider: ZDR });
 	const chosen = await sentBy(decisionTransport({ OPENROUTER_API_KEY: "fixture-key", NANO_DECIDE_MODEL: "typesafe/jev-1.13" }));
 	assert.equal(chosen.body.model, "typesafe/jev-1.13");
 });

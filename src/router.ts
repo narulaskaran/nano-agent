@@ -51,7 +51,11 @@ export interface Route {
 	error?: string;
 }
 
-const NO_REPLY_MIN = 0.95;
+/**
+ * A wrong "none" swallows a message, while a wrong "needed" only costs a short reply. Jev 1.16 gives a laugh or a
+ * thanks that follows an open question up to 0.99, and rounds to two decimals, so only its full certainty counts.
+ */
+const NO_REPLY_MIN = 1;
 const LONG_MIN = 0.8;
 const NEW_TOPIC_MIN = 0.85;
 const SKILL_MIN = 0.75;

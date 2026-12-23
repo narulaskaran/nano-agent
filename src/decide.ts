@@ -13,7 +13,7 @@ import { isTransient } from "./transient.ts";
  */
 
 /** The decision model used with an OpenRouter key when no decision endpoint is set. */
-export const DECIDE_MODEL = "typesafe/jev-1.14";
+export const DECIDE_MODEL = "typesafe/jev-1.16";
 const OPENROUTER_DECISIONS = "https://openrouter.ai/api/v1/systemone";
 /** OpenRouter's routing for decisions: zero data retention, no training on the request. */
 const OPENROUTER_ZDR = { zdr: true, data_collection: "deny" };
