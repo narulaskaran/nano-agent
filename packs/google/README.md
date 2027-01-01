@@ -68,6 +68,24 @@ The capabilities follow the token's scopes. A token with only `gmail.readonly` +
 
 In Docker, mount the file read-only, for example `-v /path/to/google_token.json:/secrets/google_token.json:ro` with `GOOGLE_TOKEN_FILE=/secrets/google_token.json`. Make sure the container user (`NANO_UID`) can read it.
 
+## Optional flight timezones
+
+Flight checks are off by default. Connect Gmail and Calendar (read-only is enough), then set these values in the container environment and recreate Nano.
+
+```dotenv
+GOOGLE_FLIGHT_TIMEZONES=1
+GOOGLE_FLIGHT_TRAVELER=Jane Doe
+GOOGLE_FLIGHT_CALENDAR=primary
+GOOGLE_FLIGHT_DAYS=14
+```
+
+Use the full name as printed in the passenger field. The calendar and expiry settings above are the defaults. The pack service checks immediately and every 30 minutes. No scheduler entries are needed. Disable it by removing the flag and recreating Nano. To end an existing trip early, run `nano-tz clear`.
+
+- Calendar supplies a timed flight leg with a flight number and airport pair, for example `AS 21 JFK → SEA`. A title like `Flight to Seattle (AS 21)` with a departure code in the location also works for selected cities. The check covers scheduled arrivals from 12 hours ago to two hours ahead, once departure has passed.
+- Gmail must have a direct airline message with the matching flight, departure date, airport codes and a labeled passenger name. The supported carriers are AA, AC, AS, B6, DL, UA, WN and WS. Forwarded itineraries, agency bookings and unfamiliar formats can be missed. Unverified legs are retried within the window.
+- After that match, Nano requests the public flight page from FlightAware using the flight identifier. No Google token, passenger name or message content goes with it. The check needs an actual touchdown time for the matching departure and route. Estimates, cancellations, diversions, missing data and unknown zones leave the timezone alone. The public page format can change.
+- A landing sets Nano's [core travel override](../../README.md#travel-and-timezones) for 14 days from touchdown by default. A landing in the home zone clears it. Newer changes win, so an old landing cannot undo a manual correction or extend an expiry on restart. Only completed event IDs are held in memory during the polling window.
+
 ## Keepalive
 
 A refresh token that goes unused for about six months stops working. The skill has the agent schedule a weekly `script` job running `google auth check --quiet`. That command always uses the refresh token and makes one cheap call (the Gmail profile, or the calendar list). It prints nothing on success, and one line on failure. It exits 0 either way, so the scheduler delivers that line as is. A non-zero exit would count as a broken check and go to a repair attempt first, and an expired Google token needs the owner, not a repair.
