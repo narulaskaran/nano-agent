@@ -66,6 +66,22 @@ Two git-ignored directories hold everything that is yours, so **back up both**:
 - `data/`: sessions, logs, profile, knowledge base, schedule state, and your own packs in `data/packs/`.
 - `vault/`: credentials, used only by the `vault` pack.
 
+### Travel and timezones
+
+Text Nano “I'm in Seattle until Sunday” or “I'm back home.” A trip takes effect immediately and ends after the last day in the destination timezone, including on daylight saving weekends. Recurring jobs follow local time. A one-time reminder keeps the instant it was scheduled for.
+
+Nano checks the active trip first, then the last valid answer from the optional `NANO_TZ_URL` (polled every five minutes), then home from `data/settings.json`, then `TZ` or UTC. Clear or expiry restores that order. Set the URL only if you want an external source to take precedence over home.
+
+Packs can call `currentTimezone(config)` from `src/config.ts`. Scripts in Nano can use these commands without model credentials.
+
+```sh
+nano-tz show                                      # JSON with home, timezone, source and until
+nano-tz current                                   # effective IANA zone only
+nano-tz set America/Los_Angeles 2030-03-10         # through Sunday
+nano-tz set Europe/Paris 2030-06-03T14:00+02:00   # exact cutoff
+nano-tz clear
+```
+
 ### Customize Nano's voice
 
 Put lasting preferences for Nano's voice and personality in the optional `data/SOUL.md`, or text Nano something like “Use dry humor in casual chats and save that as my default.” Nano reads the file when it opens a new conversation session. An absent or empty file uses the default voice, and background workers use their own instructions.
@@ -86,6 +102,7 @@ A pack adds one capability. List the ones you want in `NANO_PACKS` (for example 
 |---|---|
 | `core` | Scheduling patterns for reminders, monitors and heartbeats. |
 | `google` | Gmail and Google Calendar, connected over chat. [Setup](packs/google/README.md) |
+| `travel` | [Automatic timezone changes after verified landings](packs/travel/README.md). Requires `google`. |
 | `apple-messages` | Streams, searches and reads the owner's synced Messages from a Mac, with on-demand attachments. [Setup](packs/apple-messages/README.md) |
 | `mcp` | Any MCP server listed in `data/pi/mcp.json`. [Setup](packs/mcp/README.md) |
 | `purchases` | A headless browser and Stripe Link for buying things; Link's own app approval is the gate. [Setup](packs/purchases/README.md) |

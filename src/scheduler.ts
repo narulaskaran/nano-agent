@@ -324,7 +324,7 @@ export class Scheduler {
 
 	async tick(now = new Date()): Promise<void> {
 		await this.drainOutbox().catch((error) => console.error("nano: outbox error:", error));
-		const tz = currentTimezone(this.config);
+		const tz = currentTimezone(this.config, now.getTime());
 		let parts: ReturnType<typeof zonedParts> | undefined;
 		try {
 			parts = zonedParts(now, tz);
@@ -563,7 +563,7 @@ export class Scheduler {
 			gate,
 			sent: job.gateSent,
 			now,
-			timeZone: currentTimezone(this.config),
+			timeZone: currentTimezone(this.config, now),
 			source: `gate:${job.id}`,
 			decider: this.decider,
 			private: job.private,

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type ParseArgsOptionsConfig, parseArgs } from "node:util";
+import { currentTimezone } from "../../../src/timezone.ts";
 
 /** Everything the CLI touches outside itself, so tests can run it with no network or real files. */
 export interface Io {
@@ -138,21 +139,8 @@ export async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) =>
 
 // --- Time --------------------------------------------------------------------
 
-function validZone(tz: unknown): tz is string {
-	if (typeof tz !== "string" || !tz) return false;
-	try {
-		new Intl.DateTimeFormat("en-US", { timeZone: tz });
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/** Same order Nano uses: the timezone saved during onboarding, then TZ, then UTC. */
-export function ownerTimezone(env: Io["env"]): string {
-	const saved = readJson<{ timezone?: unknown }>(join(dataDir(env), "settings.json"))?.timezone;
-	if (validZone(saved)) return saved;
-	return validZone(env.TZ) ? env.TZ : "UTC";
+export function ownerTimezone(env: Io["env"], now = Date.now()): string {
+	return currentTimezone({ dataDir: dataDir(env) }, now, env);
 }
 
 function wallClock(ms: number, timeZone: string) {

@@ -1,6 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { currentTimezone } from "./timezone.ts";
+
+export { currentTimezone, startTimezoneSync } from "./timezone.ts";
 
 /**
  * Ceiling on one reply, in tokens. Without it the request asks for the model's whole output allowance
@@ -177,46 +180,6 @@ export function readIfExists(path: string): string | undefined {
 	return existsSync(path) ? readFileSync(path, "utf8") : undefined;
 }
 
-let syncedTimezone: string | undefined;
-
-function validZone(tz: unknown): tz is string {
-	if (typeof tz !== "string" || !tz) return false;
-	try {
-		new Intl.DateTimeFormat("en-US", { timeZone: tz });
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-/**
- * Optional: follow an external source of truth for the owner's timezone (for example a service
- * that switches zones when they travel). `NANO_TZ_URL` must return `{"timezone": "<IANA zone>"}`.
- */
-export function startTimezoneSync(url: string | undefined, everyMs = 5 * 60_000): void {
-	if (!url) return;
-	const refresh = async () => {
-		try {
-			const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-			const tz = ((await response.json()) as { timezone?: unknown }).timezone;
-			if (validZone(tz)) syncedTimezone = tz;
-		} catch {
-			// keep the last known zone
-		}
-	};
-	void refresh();
-	setInterval(() => void refresh(), everyMs).unref();
-}
-
-interface TimezoneCache {
-	mtimeMs: number | null;
-	envTz: string;
-	zone: string;
-}
-
-/** Validated zone for one data dir, keyed by `settings.json`'s mtime. Unused while a timezone URL sync is active. */
-const timezoneCache = new Map<string, TimezoneCache>();
-
 const localStampFormatters = new Map<string, Intl.DateTimeFormat>();
 
 function localStampFormatter(timeZone: string): Intl.DateTimeFormat {
@@ -235,32 +198,6 @@ function localStampFormatter(timeZone: string): Intl.DateTimeFormat {
 		localStampFormatters.set(timeZone, formatter);
 	}
 	return formatter;
-}
-
-/** Timezone the owner is in: the synced source if any, then `settings.json` from onboarding, then TZ. */
-export function currentTimezone(config: Config): string {
-	if (syncedTimezone) return syncedTimezone;
-	const path = join(config.dataDir, "settings.json");
-	const envTz = process.env.TZ || "UTC";
-	let mtimeMs: number | null = null;
-	try {
-		mtimeMs = statSync(path).mtimeMs;
-	} catch {
-		mtimeMs = null;
-	}
-	const cached = timezoneCache.get(config.dataDir);
-	if (cached && cached.mtimeMs === mtimeMs && cached.envTz === envTz) return cached.zone;
-	let zone = envTz;
-	if (mtimeMs !== null) {
-		try {
-			const tz = (JSON.parse(readFileSync(path, "utf8")) as { timezone?: unknown }).timezone;
-			if (validZone(tz)) zone = tz;
-		} catch {
-			// fall through to the environment
-		}
-	}
-	timezoneCache.set(config.dataDir, { mtimeMs, envTz, zone });
-	return zone;
 }
 
 export function localStamp(config: Config, at: Date = new Date()): string {

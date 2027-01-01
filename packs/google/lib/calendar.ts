@@ -33,7 +33,7 @@ interface Attendee {
 	organizer?: boolean;
 }
 
-interface CalendarEvent {
+export interface CalendarEvent {
 	id: string;
 	status?: string;
 	summary?: string;
@@ -89,7 +89,7 @@ export function when(e: CalendarEvent, tz: string): string {
 		: `${fmtDay(s, tz)} ${fmtTime(s, tz)} – ${fmtDay(f, tz)} ${fmtTime(f, tz)}`;
 }
 
-function declined(e: CalendarEvent): boolean {
+export function declined(e: CalendarEvent): boolean {
 	return e.attendees?.some((a) => a.self && a.responseStatus === "declined") ?? false;
 }
 
