@@ -63,6 +63,7 @@ src/            the runtime (TypeScript, no build step)
 bin/            commands on PATH (nano-local)
 prompts/        the standing prompt
 packs/<name>/   capabilities shipped with Nano
+docs/           setup and behavior guides for owners
 templates/kb/   starter knowledge base for new installs
 data/           everything personal (git-ignored); vault/ holds credentials (git-ignored)
 ```
@@ -81,7 +82,7 @@ A pack is a folder that adds one capability. `NANO_PACKS` lists the ones to load
 <pack>/env.example               optional: settings the pack reads
 ```
 
-Packs in `packs/` ship with Nano and should be useful to anyone. Personal workflows go in `data/packs/<name>/` with the same layout. When you add a shipped pack, add a row to the pack table in the README.
+Packs in `packs/` ship with Nano and should be useful to anyone. Personal workflows go in `data/packs/<name>/` with the same layout. When you add a shipped pack, add a row to the table in `packs/README.md`.
 
 ## Zero personal data
 
