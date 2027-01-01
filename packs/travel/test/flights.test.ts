@@ -4,11 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { timezoneInfo, updateTravel } from "../../../src/timezone.ts";
-import { Auth, READ_ONLY_SCOPES } from "../lib/auth.ts";
-import { realIo } from "../lib/cli.ts";
+import { Auth, READ_ONLY_SCOPES } from "../../google/lib/auth.ts";
+import { realIo } from "../../google/lib/cli.ts";
 import { candidate, checkFlights, landing, reservation } from "../lib/flights.ts";
-import { Api } from "../lib/http.ts";
-import { ownerTimezone } from "../lib/util.ts";
+import { Api } from "../../google/lib/http.ts";
+import { ownerTimezone } from "../../google/lib/util.ts";
+import { loadConfig } from "../../../src/config.ts";
+import { passenger, savePassenger } from "../lib/setup.ts";
 import service from "../service.ts";
 
 const traveler = "Jane Doe";
@@ -75,11 +77,22 @@ test("only actual landings of the matching leg can select a zone", () => {
 	assert.deepEqual(landing(page({ ...row, diverted: true }, row), leg, "SEA", now), { timezone: "America/Los_Angeles", at: actual * 1000 });
 });
 
-test("off by default, missing traveler fails before any request", async () => {
-	const io = { ...realIo(), env: {}, fetch: async () => assert.fail() };
-	const signal = new AbortController().signal;
-	await service({ signal }, io);
-	await assert.rejects(service({ signal }, { ...io, env: { GOOGLE_FLIGHT_TIMEZONES: "1" } }), /TRAVELER/);
+test("travel requires Google and waits for a private booking name from chat", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "nano-setup-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const config = loadConfig({ NANO_DATA_DIR: dir, NANO_CHANNEL: "stdin", NANO_PACKS: "travel" });
+	const io = { ...realIo(), env: { NANO_DATA_DIR: dir }, fetch: async () => assert.fail(), err: () => assert.fail() };
+	const controller = new AbortController();
+	const ctx = { config, signal: controller.signal };
+	await assert.rejects(service(ctx, io), /google pack/);
+	config.packs.push("google");
+	const waiting = service(ctx, io);
+	controller.abort();
+	await waiting;
+	assert.equal(passenger(dir), undefined);
+	assert.throws(() => savePassenger(dir, " "));
+	savePassenger(dir, traveler);
+	assert.equal(passenger(dir), traveler);
 });
 
 test("read-only polls retry late mail, deduplicate, respect a later clear and clear on a return home", async (t) => {

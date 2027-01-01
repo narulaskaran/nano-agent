@@ -1,8 +1,8 @@
 import { sameZone, timezoneInfo, updateTravel, validZone } from "../../../src/timezone.ts";
-import { type CalendarEvent, declined } from "./calendar.ts";
-import { bodyText, emailOf, header, type Message, stripQuoted } from "./gmail.ts";
-import { CALENDAR, type Ctx, GMAIL } from "./http.ts";
-import { dataDir, htmlToText, isoDate } from "./util.ts";
+import { type CalendarEvent, declined } from "../../google/lib/calendar.ts";
+import { bodyText, emailOf, header, type Message, stripQuoted } from "../../google/lib/gmail.ts";
+import { CALENDAR, type Ctx, GMAIL } from "../../google/lib/http.ts";
+import { dataDir, htmlToText, isoDate } from "../../google/lib/util.ts";
 
 const HOUR = 3_600_000;
 const carriers: Record<string, [string, ...string[]]> = {
@@ -131,7 +131,7 @@ export async function checkFlights(ctx: Ctx, traveler: string, days: number, sig
 	const now = io.now();
 	ctx.auth.require("calendar.read");
 	ctx.auth.require("gmail.read");
-	const calendar = encodeURIComponent(io.env.GOOGLE_FLIGHT_CALENDAR || "primary");
+	const calendar = encodeURIComponent(io.env.TRAVEL_CALENDAR || "primary");
 	const { items = [] } = await ctx.api.get<{ items?: CalendarEvent[] }>(`${CALENDAR}/calendars/${calendar}/events`, {
 		singleEvents: true, timeMin: new Date(now - 12 * HOUR).toISOString(), timeMax: new Date(now).toISOString(), maxResults: 250,
 	});
@@ -161,7 +161,7 @@ export async function checkFlights(ctx: Ctx, traveler: string, days: number, sig
 			updateTravel(config, sameZone(timezone, home) ? null : { timezone, until }, at, now);
 			completed.add(event.id);
 		} catch {
-			if (!signal.aborted) io.err("google: flight verification failed, will retry next poll");
+			if (!signal.aborted) io.err("travel: flight verification failed, will retry next poll");
 		}
 	}
 }

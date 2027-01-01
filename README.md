@@ -101,7 +101,8 @@ A pack adds one capability. List the ones you want in `NANO_PACKS` (for example 
 | Pack | What it adds |
 |---|---|
 | `core` | Scheduling patterns for reminders, monitors and heartbeats. |
-| `google` | Gmail, Google Calendar and [opt-in flight timezones](packs/google/README.md#optional-flight-timezones). [Setup](packs/google/README.md) |
+| `google` | Gmail and Google Calendar, connected over chat. [Setup](packs/google/README.md) |
+| `travel` | [Automatic timezone changes after verified landings](packs/travel/README.md). Requires `google`. |
 | `apple-messages` | Streams, searches and reads the owner's synced Messages from a Mac, with on-demand attachments. [Setup](packs/apple-messages/README.md) |
 | `mcp` | Any MCP server listed in `data/pi/mcp.json`. [Setup](packs/mcp/README.md) |
 | `purchases` | A headless browser and Stripe Link for buying things; Link's own app approval is the gate. [Setup](packs/purchases/README.md) |
