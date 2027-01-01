@@ -154,7 +154,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
 			return 0;
 		}
 		const authState = new Auth(io);
-		const ctx: Ctx = { io, auth: authState, api: new Api(io, authState), tz: ownerTimezone(io.env) };
+		const ctx: Ctx = { io, auth: authState, api: new Api(io, authState), tz: ownerTimezone(io.env, io.now()) };
 		if (group === "auth") {
 			await auth(ctx, command, rest);
 			return 0;

@@ -20,6 +20,7 @@ const HAND_BACK_NOTE = "Result of a background task, for you to relay";
 
 async function main(): Promise<void> {
 	const config = loadConfig();
+	process.env.NANO_DATA_DIR = config.dataDir; // Give child commands the same absolute path even from the workspace.
 	extendPath(config);
 	const modelRuntime = await createModelRuntime(config);
 	const model = modelRuntime.getModel(config.modelProvider, config.modelId);
@@ -136,7 +137,7 @@ async function main(): Promise<void> {
 	process.on("SIGINT", () => void shutdown("SIGINT"));
 	process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
-	startTimezoneSync(process.env.NANO_TZ_URL);
+	startTimezoneSync(config, process.env.NANO_TZ_URL);
 	queueRuns.push(
 		outbound.run(queues.signal).catch((error) => console.error("nano: outbound queue stopped:", error)),
 		capture.run(queues.signal).catch((error) => console.error("nano: capture queue stopped:", error)),

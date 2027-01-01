@@ -9,7 +9,7 @@ const KB_START_FILES = ["INDEX.md", "WORKFLOW.md"];
 const KB_START_CAP = 4000;
 
 const FIRST_RUN = `## First conversation
-There is no owner profile yet, so this is your first conversation with this person. Introduce yourself in one or two lines, then get to know them over a few natural messages (not a form): what to call them, what city or timezone they are in, and what they want help with day to day.
+There is no owner profile yet, so this is your first conversation with this person. Introduce yourself in one or two lines, then get to know them over a few natural messages (not a form): what to call them, their home city or timezone, and what they want help with day to day.
 As you learn these, save them:
 - Write {{profile}}/USER.md: a short Markdown profile (name, location, preferences, what they use you for).
 - Write {{data}}/settings.json as {"timezone": "<IANA zone, e.g. America/New_York>"}.
