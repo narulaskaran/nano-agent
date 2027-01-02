@@ -27,7 +27,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-export const PATCHED_VERSION = "12.16.0";
+export const PATCHED_VERSION = "12.19.0";
 const MARKER = "// nano patch: inbound edits and unsends";
 
 const HELPER = `${MARKER}

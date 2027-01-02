@@ -1,12 +1,11 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { type Channel, normalizeSpaceId } from "./channel.ts";
 import { createQueue, type Job, type Queue } from "./queue.ts";
 
 /**
  * Owner messages Nano sends outside a live reply (reminders, job output, notices from packs) go through this durable
- * queue instead of straight to the channel. Each send carries a stable Photon `clientMessageId`
- * (patches/spectrum-imessage-send-ids.mjs), so a retry after a timeout or a restart cannot post the message twice: the
+ * queue instead of straight to the channel. Each send carries a stable Photon `clientMessageId` via Spectrum's
+ * `space.send(..., { clientMessageId })`, so a retry after a timeout or a restart cannot post the message twice: the
  * server answers a repeat with `duplicateMessage`, which counts as delivered. Errors that cannot succeed (an unknown
  * chat, a rejected login, bad input) give up at once; anything else is retried with backoff for RETRY_WINDOW_MS. On give-up
  * the owner gets one short "couldn't deliver" notice, which is itself never followed by another.
@@ -21,10 +20,6 @@ export interface OutboundPayload {
 	/** A give-up notice: never followed by another. */
 	notice?: boolean;
 }
-
-/** Read by the patched adapter. Published under a global symbol so the patch needs no import. */
-export const sendIds = new AsyncLocalStorage<{ clientMessageId: string }>();
-(globalThis as Record<symbol, unknown>)[Symbol.for("nano.sendIds")] = sendIds;
 
 /** The same chat written two ways (`any;-;+1555…` and `+1555…`) is one key, so its messages stay in order. */
 export const outboundKey = normalizeSpaceId;
@@ -98,7 +93,7 @@ export function createOutbound(options: {
 			// Stable for this job across retries and restarts, and unique across database resets.
 			const clientMessageId = `nano-${job.createdAt.toString(36)}-${job.id}`;
 			try {
-				await sendIds.run({ clientMessageId }, () => options.channel.send(spaceId, text));
+				await options.channel.send(spaceId, text, { clientMessageId });
 			} catch (error) {
 				if (!isDuplicateSend(error)) {
 					console.error(`nano: owner message ${job.id} not sent (attempt ${job.attempts + 1}):`, (error as Error)?.message ?? error);

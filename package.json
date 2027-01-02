@@ -8,16 +8,16 @@
   "engines": { "node": ">=24" },
   "scripts": {
     "start": "node src/index.ts",
-    "postinstall": "node patches/spectrum-imessage-revisions.mjs && node patches/spectrum-imessage-send-ids.mjs",
+    "postinstall": "node patches/spectrum-imessage-revisions.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test test/*.test.ts packs/*/test/*.test.ts packs/*/test/*.test.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-ai": "1.11.0",
-    "@earendil-works/pi-coding-agent": "1.11.0",
-    "@spectrum-ts/core": "12.16.0",
-    "@spectrum-ts/imessage": "12.16.0",
-    "typebox": "1.4.8"
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@spectrum-ts/core": "12.19.0",
+    "@spectrum-ts/imessage": "12.19.0",
+    "typebox": "1.4.12"
   },
   "devDependencies": {
     "@types/node": "^24.19.5",
