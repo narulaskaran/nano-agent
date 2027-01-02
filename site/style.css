@@ -20,7 +20,7 @@
 :root {
   --ink: #241e18;
   --sun: #ffda66;
-  --accent: #33251d;
+  --imessage: #0070eb;
   --soft: #ffe38c;
   color: var(--ink);
   background: var(--sun);
@@ -297,7 +297,7 @@ h2 {
   line-height: 1.34;
 }
 .outgoing {
-  background: var(--accent);
+  background: var(--imessage);
   color: white;
   justify-self: end;
   border-radius: 23px 23px 6px 23px;
