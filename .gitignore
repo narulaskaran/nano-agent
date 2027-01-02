@@ -9,3 +9,9 @@ node_modules/
 data/
 /vault/
 compose.override.yaml
+
+# Local landing page studies
+/site/concepts/
+
+# Local Vercel project links
+.vercel/
