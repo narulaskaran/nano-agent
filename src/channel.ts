@@ -45,6 +45,11 @@ export function baseMessageId(id: string): string {
 	return id.replace(/^p:\d+\//, "");
 }
 
+export interface SendOptions {
+	/** Stable idempotency key forwarded to Spectrum's `space.send(..., { clientMessageId })`. */
+	clientMessageId?: string;
+}
+
 interface SendFileOptions {
 	/** undefined: voice memo for audio files, attachment otherwise. true: voice memo only. false: plain attachment. */
 	asVoice?: boolean;
@@ -53,7 +58,7 @@ interface SendFileOptions {
 export interface Channel {
 	/** Resolves when the channel stops. `onMessage` must not throw. */
 	start(onMessage: (message: Inbound) => void): Promise<void>;
-	send(spaceId: string, text: string): Promise<void>;
+	send(spaceId: string, text: string, options?: SendOptions): Promise<void>;
 	/**
 	 * Audio files go out as native iMessage voice memos unless `asVoice` is false; `asVoice: true` insists on a
 	 * voice memo and fails if the file is not audio. Everything else is a plain attachment.
@@ -393,10 +398,10 @@ export async function createPhotonChannel(config: Config): Promise<Channel> {
 				backoff = Math.min(backoff * 2, 30_000);
 			}
 		},
-		async send(spaceId, body) {
+		async send(spaceId, body, options) {
 			const space = await resolveSpace(spaceId);
 			const builder = chooseFormat(body) === "markdown" ? core.markdown(body) : core.text(body);
-			await space.send(builder);
+			await space.send(builder, options?.clientMessageId ? { clientMessageId: options.clientMessageId } : undefined);
 		},
 		async sendFile(spaceId, path, caption, options) {
 			const space = await resolveSpace(spaceId);

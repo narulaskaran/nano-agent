@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { createOutbound, isDefiniteSendFailure, isDuplicateSend, outboundKey, outboundRetry, RETRY_WINDOW_MS, sendIds } from "../src/outbound.ts";
+import { createOutbound, isDefiniteSendFailure, isDuplicateSend, outboundKey, outboundRetry, RETRY_WINDOW_MS } from "../src/outbound.ts";
 import { createQueue, enqueueJob, type Job, openQueueDb } from "../src/queue.ts";
 
 const tempDir = () => mkdtempSync(join(tmpdir(), "nano-queue-"));
@@ -192,8 +192,8 @@ test("outbound sends once with a stable clientMessageId, treats duplicateMessage
 	const outbound = createOutbound({
 		db,
 		channel: {
-			async send(spaceId, text) {
-				ids.push(sendIds.getStore()?.clientMessageId);
+			async send(spaceId, text, sendOptions) {
+				ids.push(sendOptions?.clientMessageId);
 				if (fail-- > 0) throw Object.assign(new Error("deadline exceeded"), { code: "timeout" });
 				if (text === "dup") throw Object.assign(new Error("duplicate"), { code: "duplicateMessage" });
 				sent.push(`${spaceId}:${text}`);
