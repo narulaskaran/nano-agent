@@ -2,6 +2,7 @@
   "name": "nano",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Nano: a lightweight personal agent built on Pi, reachable over iMessage via Photon.",
   "engines": { "node": ">=24" },
